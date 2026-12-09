@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#1e1f22" />
+    <meta
+      name="description"
+      content="Notewell: a tabbed notepad for code and Markdown with a folder sidebar. Runs in your browser; built in Rust on agg-gui."
+    />
+    <title>Notewell</title>
+    <style>
+      /* Bootstrap-only styling: all visible UI is painted by agg-gui into the canvas. */
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        background: #1e1f22;
+        overflow: hidden;
+        height: 100%;
+        width: 100%;
+      }
+      #notewell-canvas {
+        display: block;
+        position: fixed;
+        inset: 0;
+        width: 100vw;
+        height: 100vh;
+        outline: none;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="notewell-canvas" tabindex="0"></canvas>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

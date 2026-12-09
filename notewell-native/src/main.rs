@@ -1,0 +1,123 @@
+//! # Notewell desktop shell
+//!
+//! The `notewell` binary. agg-gui-shell owns the window, the GPU surface, the event loop and
+//! input; this file names the window, builds the `NativePlatform` (`platform.rs`), restores
+//! the saved session, opens the command-line paths on top of it (files as tabs, a folder as
+//! the sidebar root) and hands notewell-core's app to the shell.
+//!
+//! The session is saved when the window closes (unsaved text included, so closing never asks,
+//! as in Windows 11 Notepad), when the loop exits, and every 30 seconds of idle time when it
+//! changed. `NOTEWELL_SCREENSHOT=out.png` (with `NOTEWELL_SCREENSHOT_FRAMES=n`, default 10)
+//! paints a few frames, writes the window to the file and exits; that mode neither reads nor
+//! writes the session, so the picture depends only on the command line.
+
+mod platform;
+
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use agg_gui::App;
+use agg_gui_shell::{Frame, ShellConfig, ShellControl, ShellError, ShellHost};
+use notewell_core::workspace::APP_NAME;
+use notewell_core::{build_app, install_theme_and_fonts, AppState, Workspace};
+
+use platform::NativePlatform;
+
+/// How often an idle app saves a changed session.
+const AUTOSAVE_EVERY: Duration = Duration::from_secs(30);
+
+fn main() -> Result<(), ShellError> {
+    let screenshot = std::env::var_os("NOTEWELL_SCREENSHOT").map(PathBuf::from);
+    let mut config = ShellConfig::new(APP_NAME)
+        .with_logical_size(1280.0, 800.0)
+        .with_min_logical_size(640.0, 400.0)
+        .with_device_label("notewell-native");
+    if let Some(path) = &screenshot {
+        let frames = std::env::var("NOTEWELL_SCREENSHOT_FRAMES")
+            .ok()
+            .and_then(|f| f.parse().ok())
+            .unwrap_or(10);
+        config = config.with_screenshot(path, frames);
+    }
+    let persist = screenshot.is_none();
+    let paths: Vec<PathBuf> = std::env::args_os()
+        .skip(1)
+        .map(PathBuf::from)
+        .map(|p| std::path::absolute(&p).unwrap_or(p))
+        .collect();
+    agg_gui_shell::run(config, move |init| {
+        let fonts = install_theme_and_fonts(init.device_scale()).map_err(ShellError::app)?;
+        let platform = Rc::new(NativePlatform::new());
+        platform.set_window(init.window().clone());
+        let workspace = if persist {
+            Workspace::load_session(&*platform)
+        } else {
+            Workspace::new()
+        };
+        let state = AppState::new(workspace, platform, fonts);
+        if !paths.is_empty() {
+            state.open_paths(&paths);
+        }
+        let app = build_app(state.clone());
+        let saved = persist.then(|| state.session_json());
+        Ok((
+            app,
+            Host {
+                state,
+                persist,
+                last_check: Instant::now(),
+                saved,
+            },
+        ))
+    })
+}
+
+/// The app side of the shell loop: per-frame sync and session saving.
+struct Host {
+    state: AppState,
+    /// False in screenshot mode: never touch the saved session.
+    persist: bool,
+    last_check: Instant,
+    /// The session JSON last written (or read), so an unchanged session is not rewritten.
+    saved: Option<String>,
+}
+
+impl Host {
+    fn save_session(&mut self) {
+        if !self.persist {
+            return;
+        }
+        let json = self.state.session_json();
+        if self.saved.as_deref() != Some(json.as_str()) {
+            self.state.platform().save_session(&json);
+            self.saved = Some(json);
+        }
+    }
+}
+
+impl ShellHost for Host {
+    fn on_frame(&mut self, _app: &mut App, _frame: &Frame) {
+        self.state.sync_frame();
+    }
+
+    fn on_close_requested(&mut self, _app: &mut App) -> bool {
+        self.save_session();
+        true
+    }
+
+    fn on_idle(&mut self, _app: &mut App, control: &mut ShellControl<'_>) {
+        if self.last_check.elapsed() >= AUTOSAVE_EVERY && control.pointer_idle() {
+            self.last_check = Instant::now();
+            self.save_session();
+        }
+    }
+
+    fn on_open_files(&mut self, _app: &mut App, paths: Vec<PathBuf>) {
+        self.state.open_paths(&paths);
+    }
+
+    fn on_exit(&mut self, _app: &mut App) {
+        self.save_session();
+    }
+}

@@ -1,0 +1,46 @@
+//! # notewell-core
+//!
+//! The target-agnostic heart of Notewell, a tabbed notepad for code and Markdown built on
+//! agg-gui. The shells (`notewell-native`, `notewell-web`) implement [`Platform`] and drive a
+//! [`Workspace`]; the tests do the same with [`MemoryPlatform`].
+//!
+//! Modules, bottom up:
+//! - [`encoding`] — file bytes to text and back, byte for byte (BOMs, UTF-16, line endings).
+//! - [`fingerprint`] — a stable length-and-hash identity of a file's bytes.
+//! - [`language`] — the language of a file from its name.
+//! - [`highlight`] — the line-oriented syntax highlighter and its light/dark palette, ready
+//!   for `agg_gui::TextArea::with_highlighter`.
+//! - [`platform`] — the seam to the shells, and the in-memory implementation.
+//! - [`document`] — one open document: its buffer, dirtiness, and safe saving.
+//! - [`workspace`] — the tabs, the active tab, the sidebar root and the view toggles.
+//! - [`session`] — the workspace to JSON and back between runs.
+//! - [`samples`] — the web demo's sample folder (Notewell's own sources).
+//! - [`fonts`] — the UI and code faces, Font Awesome code points.
+//! - [`ui`] — the widget tree: toolbar, tabs, sidebar, editor, status bar, and `AppState`,
+//!   the actions they trigger. The shells call [`install_theme_and_fonts`], make an
+//!   [`AppState`] and hand [`build_app`]'s `App` to their window.
+//!
+//! Rules that hold across the crate: no widgets in the model modules (the UI reads
+//! them); no file system or browser access except through [`Platform`]; a file saved without
+//! edits is written back exactly as it was read; files stay under 800 lines
+//! (`tests/file_line_count.rs`).
+
+pub mod document;
+pub mod encoding;
+pub mod fingerprint;
+pub mod fonts;
+pub mod highlight;
+pub mod language;
+pub mod platform;
+pub mod samples;
+pub mod session;
+pub mod ui;
+pub mod workspace;
+
+pub use document::{Document, MarkdownView, SaveError};
+pub use encoding::{LineEnding, TextEncoding};
+pub use fonts::{install_theme_and_fonts, Fonts};
+pub use language::Language;
+pub use platform::{DirEntry, MemoryPlatform, Platform};
+pub use ui::{build_app, AppState};
+pub use workspace::{CloseOutcome, SaveOutcome, Workspace};

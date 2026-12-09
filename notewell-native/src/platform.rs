@@ -1,0 +1,281 @@
+//! `NativePlatform`: the desktop half of `notewell_core::Platform`.
+//!
+//! Files through `std::fs` (saves are atomic: a temporary file beside the target, flushed to
+//! disk, then renamed over it, so a failed save never leaves a half-written file), folder
+//! listings sorted the way the sidebar shows them (`notewell_core::platform::sort_entries`),
+//! paths compared in their real form (`canonical_path`), the OS open / folder / save dialogs
+//! through `rfd`,
+//! the session as `session.json` in the user's config folder (`dirs::config_dir()/Notewell`),
+//! and the window title through the winit window agg-gui-shell made (set once the window
+//! exists, see `main.rs`).
+
+use std::cell::RefCell;
+use std::ffi::OsString;
+use std::fs::File;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use agg_gui_shell::winit::window::Window;
+use notewell_core::platform::{lexical_normalize, sort_entries};
+use notewell_core::{DirEntry, Platform};
+
+/// The desktop platform (see the module header).
+#[derive(Default)]
+pub struct NativePlatform {
+    window: RefCell<Option<Arc<Window>>>,
+}
+
+impl NativePlatform {
+    pub fn new() -> NativePlatform {
+        NativePlatform::default()
+    }
+
+    /// The window whose title [`Platform::set_window_title`] sets.
+    pub fn set_window(&self, window: Arc<Window>) {
+        *self.window.borrow_mut() = Some(window);
+    }
+}
+
+/// Where the session is kept: `<config dir>/Notewell/session.json`.
+pub fn session_path() -> Option<PathBuf> {
+    dirs::config_dir().map(|dir| dir.join("Notewell").join("session.json"))
+}
+
+impl Platform for NativePlatform {
+    fn read_file(&self, path: &Path) -> io::Result<Vec<u8>> {
+        std::fs::read(path)
+    }
+
+    fn write_file(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        write_atomically(path, bytes)
+    }
+
+    /// The real path (links resolved, the file system's spelling) when the file exists, without
+    /// Windows' verbatim prefix so it compares equal to ordinary paths; the lexical absolute
+    /// form otherwise (a file about to be created).
+    fn canonical_path(&self, path: &Path) -> PathBuf {
+        match std::fs::canonicalize(path) {
+            Ok(real) => strip_verbatim(real),
+            Err(_) => {
+                let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+                lexical_normalize(&absolute)
+            }
+        }
+    }
+
+    fn list_dir(&self, path: &Path) -> io::Result<Vec<DirEntry>> {
+        let mut entries = Vec::new();
+        for entry in std::fs::read_dir(path)? {
+            let entry = entry?;
+            // `metadata` follows symlinks, so a link to a folder lists as a folder.
+            let is_dir = std::fs::metadata(entry.path())
+                .map(|m| m.is_dir())
+                .unwrap_or(false);
+            entries.push(DirEntry {
+                name: entry.file_name().to_string_lossy().into_owned(),
+                is_dir,
+            });
+        }
+        sort_entries(&mut entries);
+        Ok(entries)
+    }
+
+    fn pick_open_files(&self) -> Vec<PathBuf> {
+        rfd::FileDialog::new()
+            .set_title("Open files")
+            .pick_files()
+            .unwrap_or_default()
+    }
+
+    fn pick_folder(&self) -> Option<PathBuf> {
+        rfd::FileDialog::new()
+            .set_title("Open folder")
+            .pick_folder()
+    }
+
+    fn pick_save_path(&self, suggested_name: &str, start_dir: Option<&Path>) -> Option<PathBuf> {
+        let mut dialog = rfd::FileDialog::new()
+            .set_title("Save as")
+            .set_file_name(suggested_name);
+        if let Some(dir) = start_dir {
+            dialog = dialog.set_directory(dir);
+        }
+        dialog.save_file()
+    }
+
+    fn load_session(&self) -> Option<String> {
+        std::fs::read_to_string(session_path()?).ok()
+    }
+
+    fn save_session(&self, json: &str) {
+        let Some(path) = session_path() else {
+            return;
+        };
+        if let Some(dir) = path.parent() {
+            if let Err(err) = std::fs::create_dir_all(dir) {
+                eprintln!("notewell: cannot create {}: {err}", dir.display());
+                return;
+            }
+        }
+        if let Err(err) = std::fs::write(&path, json) {
+            eprintln!(
+                "notewell: cannot save the session to {}: {err}",
+                path.display()
+            );
+        }
+    }
+
+    fn set_window_title(&self, title: &str) {
+        if let Some(window) = self.window.borrow().as_ref() {
+            window.set_title(title);
+        }
+    }
+}
+
+/// Replace `path` with `bytes` atomically (the contract on `Platform::write_file`): write
+/// `.<name>.notewell-tmp` in the same folder, flush it to disk, give it the original's
+/// permissions, then rename it over the target (`std::fs::rename` replaces an existing file on
+/// Windows too). A link is followed, so the file it points at is replaced and the link itself
+/// survives. On any failure the temporary file is removed and the target is untouched.
+pub fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let target = match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => std::fs::canonicalize(path)?,
+        _ => path.to_path_buf(),
+    };
+    let name = target.file_name().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} is not a file path", target.display()),
+        )
+    })?;
+    let mut temp_name = OsString::from(".");
+    temp_name.push(name);
+    temp_name.push(".notewell-tmp");
+    let temp = target.with_file_name(temp_name);
+    let result = write_and_replace(&temp, &target, bytes);
+    if result.is_err() {
+        // Best effort: the temporary file does not exist when creating it was what failed.
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
+}
+
+fn write_and_replace(temp: &Path, target: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = File::create(temp)?;
+    file.write_all(bytes)?;
+    file.flush()?;
+    file.sync_all()?;
+    drop(file);
+    if let Ok(meta) = std::fs::metadata(target) {
+        if meta.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{} is a folder", target.display()),
+            ));
+        }
+        std::fs::set_permissions(temp, meta.permissions())?;
+    }
+    std::fs::rename(temp, target)
+}
+
+/// Undo the verbatim form `std::fs::canonicalize` returns on Windows (`\\?\C:\dir` to
+/// `C:\dir`, `\\?\UNC\server\share` to `\\server\share`); other paths are unchanged.
+fn strip_verbatim(path: PathBuf) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => path,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A fresh folder under the system temp folder, unique to this test.
+    fn scratch(test: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("notewell-native-{test}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("make folder");
+        dir
+    }
+
+    #[test]
+    fn writes_replace_the_file_and_leave_no_temporary() {
+        let dir = scratch("atomic");
+        let file = dir.join("notes.txt");
+        let p = NativePlatform::new();
+        p.write_file(&file, b"first").expect("create");
+        assert_eq!(std::fs::read(&file).expect("read"), b"first");
+        p.write_file(&file, b"second, longer").expect("replace");
+        assert_eq!(std::fs::read(&file).expect("read"), b"second, longer");
+        let names: Vec<_> = std::fs::read_dir(&dir)
+            .expect("list")
+            .map(|e| e.expect("entry").file_name())
+            .collect();
+        assert_eq!(names, vec![OsString::from("notes.txt")]);
+        std::fs::remove_dir_all(&dir).expect("clean up");
+    }
+
+    #[test]
+    fn a_failed_write_leaves_the_original_and_no_temporary() {
+        let dir = scratch("atomic-fail");
+        // The target is a folder: the rename cannot replace it.
+        let target = dir.join("folder");
+        std::fs::create_dir_all(target.join("inside")).expect("make folder");
+        let p = NativePlatform::new();
+        assert!(p.write_file(&target, b"x").is_err());
+        assert!(target.join("inside").is_dir(), "original untouched");
+        assert!(!dir.join(".folder.notewell-tmp").exists());
+        // A missing folder fails before anything is written.
+        assert!(p.write_file(&dir.join("nowhere/a.txt"), b"x").is_err());
+        std::fs::remove_dir_all(&dir).expect("clean up");
+    }
+
+    #[test]
+    fn canonical_paths_resolve_dots_and_existing_files() {
+        let dir = scratch("canonical");
+        std::fs::write(dir.join("a.txt"), "a").expect("write");
+        std::fs::create_dir_all(dir.join("sub")).expect("make folder");
+        let p = NativePlatform::new();
+        let direct = p.canonical_path(&dir.join("a.txt"));
+        let dotted = p.canonical_path(&dir.join("sub").join("..").join(".").join("a.txt"));
+        assert!(notewell_core::platform::same_file_path(&direct, &dotted));
+        assert!(!direct.to_string_lossy().starts_with(r"\\?\"));
+        // A file that does not exist yet still normalises.
+        let new = p.canonical_path(&dir.join("x").join("..").join("b.txt"));
+        assert_eq!(new.file_name().expect("name"), "b.txt");
+        assert!(!new.to_string_lossy().contains(".."));
+        std::fs::remove_dir_all(&dir).expect("clean up");
+    }
+
+    #[test]
+    fn listing_sorts_folders_first_and_rejects_files() {
+        let dir = std::env::temp_dir().join(format!("notewell-native-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("sub")).expect("make folder");
+        std::fs::write(dir.join("b.txt"), "b").expect("write");
+        std::fs::write(dir.join("A.md"), "a").expect("write");
+        let p = NativePlatform::new();
+        let names: Vec<(String, bool)> = p
+            .list_dir(&dir)
+            .expect("list")
+            .into_iter()
+            .map(|e| (e.name, e.is_dir))
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                ("sub".to_owned(), true),
+                ("A.md".to_owned(), false),
+                ("b.txt".to_owned(), false),
+            ]
+        );
+        assert!(p.list_dir(&dir.join("b.txt")).is_err());
+        std::fs::remove_dir_all(&dir).expect("clean up");
+    }
+}

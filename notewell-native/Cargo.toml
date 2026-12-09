@@ -1,0 +1,32 @@
+# notewell-native: the desktop shell (bin `notewell`). agg-gui-shell owns the window, the GPU
+# surface and the event loop; this crate supplies the desktop half of `notewell_core::Platform`
+# (std::fs, rfd file dialogs, the session file in the user's config folder) and turns the
+# command-line paths into open tabs.
+[package]
+name = "notewell-native"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Desktop (Windows, macOS, Linux) shell for Notewell."
+
+[[bin]]
+name = "notewell"
+path = "src/main.rs"
+
+[dependencies]
+notewell-core = { path = "../notewell-core" }
+# `clipboard`: the OS clipboard (arboard) for the editor's copy / cut / paste and the tab
+# menu's Copy Path. agg-gui-shell's `run` switches agg-gui to it at start-up.
+agg-gui = { workspace = true, features = ["clipboard"] }
+agg-gui-shell = { workspace = true }
+# Native open/save/folder dialogs.
+rfd = "0.15"
+# The per-user config folder that holds the saved session.
+dirs = "6"

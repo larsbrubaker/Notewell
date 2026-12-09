@@ -1,0 +1,26 @@
+/target
+**/target
+**/*.rs.bk
+
+# Web build outputs
+web/node_modules
+web/dist
+web/public/pkg
+web/bun.lock
+web/package-lock.json
+
+# Screenshots the headless tests write when NOTEWELL_SNAPSHOT_DIR is set
+/snapshots
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.idea/
+.vscode/
+
+# Local agent state
+.claude/settings.local.json
+.claude/worktrees/
+.claude/scheduled_tasks.lock

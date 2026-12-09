@@ -1,0 +1,61 @@
+# Notewell workspace: a tabbed notepad for code and Markdown, built on agg-gui (see CLAUDE.md).
+#
+# - notewell-core   (rlib)   everything testable: documents, tabs, languages and highlighting,
+#                            the folder sidebar, session, and the whole widget tree.
+# - notewell-native (bin)    the desktop shell (agg-gui-shell): disk, OS file dialogs, the
+#                            command line, the session file.
+# - notewell-web    (cdylib) the browser shell (agg-gui-web-shell) for the GitHub Pages demo.
+#
+# notewell-web is a member (so clippy/fmt cover it) but not a default member: it only does
+# something on wasm32.
+[workspace]
+resolver = "2"
+members = ["notewell-core", "notewell-native", "notewell-web"]
+default-members = ["notewell-core", "notewell-native"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+# wgpu (under the shells) needs 1.87; agg-rust (a path dependency of agg-gui) needs 1.88.
+rust-version = "1.88"
+authors = ["Lars Brubaker <larsbrubaker@matterhackers.com>"]
+license = "MIT"
+repository = "https://github.com/larsbrubaker/Notewell"
+homepage = "https://larsbrubaker.github.io/Notewell/"
+readme = "README.md"
+keywords = ["notepad", "editor", "markdown", "agg-gui", "wasm"]
+categories = ["gui", "text-editors", "wasm"]
+
+[workspace.dependencies]
+agg-gui = "0.8"
+agg-gui-shell = "0.10"
+agg-gui-web-shell = "0.9"
+# `Instant` that works on wasm32 (std's panics there); a re-export of std natively.
+web-time = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# ---------------------------------------------------------------------------
+# Local development override — see CLAUDE.md "agg-gui is a path dependency".
+# The rust-apps superproject lays out agg-gui as a sibling; CI clones it the same way.
+# ---------------------------------------------------------------------------
+[patch.crates-io]
+agg-gui = { path = "../agg-gui/agg-gui" }
+agg-gui-shell = { path = "../agg-gui/agg-gui-shell" }
+agg-gui-web-shell = { path = "../agg-gui/agg-gui-web-shell" }
+
+# agg-gui's generic rendering code is monomorphized into the calling crate, so workspace members
+# need opt-level 1 in debug builds as well as the dependency override.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+
+[profile.release.package."*"]
+opt-level = 3

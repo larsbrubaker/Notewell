@@ -1,0 +1,28 @@
+# notewell-web: the browser shell (wasm cdylib). agg-gui-web-shell owns the canvas, the GPU
+# surface, the frame loop and DOM input; this crate supplies the browser half of
+# `notewell_core::Platform` (Notewell's own sources as the sample folder, the session in
+# localStorage) and boots the app. Natively it compiles to an empty rlib so
+# `cargo build --workspace` stays green.
+[package]
+name = "notewell-web"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "WebAssembly (browser) shell for Notewell."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+notewell-core = { path = "../notewell-core" }
+agg-gui-web-shell = { workspace = true }
+wasm-bindgen = "0.2"
+# `Instant` that works in the browser (the session autosave interval).
+web-time = { workspace = true }

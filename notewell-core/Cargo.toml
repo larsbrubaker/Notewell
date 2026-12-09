@@ -1,0 +1,25 @@
+# notewell-core: the target-agnostic heart of Notewell. Everything testable lives here (documents
+# and their byte-exact encodings, tabs, languages and highlighting, the session, and later the
+# widget tree). No OS or browser code: the shells implement the `Platform` trait.
+[package]
+name = "notewell-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Target-agnostic core of Notewell: documents, encodings, highlighting, tabs, session and UI."
+
+[dependencies]
+agg-gui = { workspace = true }
+web-time = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[lib]
+crate-type = ["rlib"]

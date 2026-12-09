@@ -1,0 +1,4 @@
+# Test fixtures keep their exact bytes (CRLF, BOM, UTF-16): round-trip tests depend on them.
+notewell-core/tests/fixtures/** -text
+# Windows batch files need CRLF line endings.
+*.cmd text eol=crlf

@@ -1,0 +1,522 @@
+//! `AppState`: the workspace, the platform and the fonts the widget tree reads, plus the few
+//! cells only the UI needs (the status message, the queue of tabs waiting for "Save changes?",
+//! the divider positions, the last window title). Every user action the toolbar, the tabs,
+//! the sidebar, the status bar and the shortcuts trigger is a method here, so the widgets stay
+//! thin and the actions are testable without pixels.
+//!
+//! Closing goes through a queue: a clean tab closes at once; a dirty one is activated and the
+//! confirm sheet (`confirm.rs`) asks Save / Don't Save / Cancel. "Close Others" and "Close to
+//! the Right" close the clean tabs straight away and queue the dirty ones. Tabs are queued by
+//! [`DocId`], not index, because indices shift as tabs close.
+//!
+//! Borrow rule: a method borrows the workspace only for its own statements and never across a
+//! call into another `AppState` method, so a widget painting the next frame always can.
+
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use agg_gui::{SplitterRatio, Visuals};
+
+use crate::document::{Document, MarkdownView};
+use crate::encoding::LineEnding;
+use crate::fonts::Fonts;
+use crate::platform::Platform;
+use crate::workspace::{CloseOutcome, SaveOutcome, Workspace};
+
+/// A document's identity while it is open: the address of its shared edit buffer, which no
+/// other open document shares and which survives the tab moving.
+pub type DocId = usize;
+
+/// The identity of `doc` (see [`DocId`]).
+pub fn doc_id(doc: &Document) -> DocId {
+    Rc::as_ptr(&doc.edit_state()) as usize
+}
+
+/// The cells only the UI needs.
+struct UiCells {
+    message: RefCell<String>,
+    pending_close: RefCell<VecDeque<DocId>>,
+    confirm_visible: Rc<Cell<bool>>,
+    confirm_version: Cell<u64>,
+    sidebar_ratio: SplitterRatio,
+    split_ratio: SplitterRatio,
+    window_title: RefCell<Option<String>>,
+}
+
+/// Everything the widget tree reads and drives. Cheap to clone (shared handles).
+#[derive(Clone)]
+pub struct AppState {
+    workspace: Rc<RefCell<Workspace>>,
+    platform: Rc<dyn Platform>,
+    fonts: Fonts,
+    ui: Rc<UiCells>,
+}
+
+impl AppState {
+    /// State over `workspace` (restored or fresh) and `platform`. Installs the workspace's
+    /// theme into agg-gui's visuals, and shows the workspace's notices (what a session restore
+    /// had to tell the user) as the first status message.
+    pub fn new(mut workspace: Workspace, platform: Rc<dyn Platform>, fonts: Fonts) -> AppState {
+        apply_theme(workspace.dark_theme());
+        let notices = workspace.take_notices().join("; ");
+        AppState {
+            workspace: Rc::new(RefCell::new(workspace)),
+            platform,
+            fonts,
+            ui: Rc::new(UiCells {
+                message: RefCell::new(notices),
+                pending_close: RefCell::new(VecDeque::new()),
+                confirm_visible: Rc::new(Cell::new(false)),
+                confirm_version: Cell::new(0),
+                sidebar_ratio: SplitterRatio::new(0.2),
+                split_ratio: SplitterRatio::new(0.5),
+                window_title: RefCell::new(None),
+            }),
+        }
+    }
+
+    // ---- reading ----------------------------------------------------------------------
+
+    /// The shared workspace.
+    pub fn workspace(&self) -> &Rc<RefCell<Workspace>> {
+        &self.workspace
+    }
+
+    pub fn platform(&self) -> &Rc<dyn Platform> {
+        &self.platform
+    }
+
+    pub fn fonts(&self) -> &Fonts {
+        &self.fonts
+    }
+
+    /// The status bar's message (the last error or confirmation); empty when none.
+    pub fn message(&self) -> String {
+        self.ui.message.borrow().clone()
+    }
+
+    /// Show `text` in the status bar.
+    pub fn set_message(&self, text: impl Into<String>) {
+        *self.ui.message.borrow_mut() = text.into();
+        changed();
+    }
+
+    /// The sidebar | editor divider, kept across rebuilds.
+    pub fn sidebar_ratio(&self) -> SplitterRatio {
+        self.ui.sidebar_ratio.clone()
+    }
+
+    /// The source | preview divider of the Markdown split view, kept across rebuilds.
+    pub fn split_ratio(&self) -> SplitterRatio {
+        self.ui.split_ratio.clone()
+    }
+
+    /// The confirm sheet's visibility cell.
+    pub fn confirm_visible(&self) -> Rc<Cell<bool>> {
+        Rc::clone(&self.ui.confirm_visible)
+    }
+
+    /// Bumped whenever the confirm sheet's question changes.
+    pub fn confirm_version(&self) -> u64 {
+        self.ui.confirm_version.get()
+    }
+
+    /// The name of the tab the confirm sheet asks about, while it shows.
+    pub fn pending_close_name(&self) -> Option<String> {
+        if !self.ui.confirm_visible.get() {
+            return None;
+        }
+        let id = *self.ui.pending_close.borrow().front()?;
+        let ws = self.workspace.borrow();
+        let index = index_of(&ws, id)?;
+        ws.document(index).map(|d| d.name().to_owned())
+    }
+
+    /// The session as JSON.
+    pub fn session_json(&self) -> String {
+        self.workspace.borrow().to_session_json()
+    }
+
+    /// Persist the session through the platform.
+    pub fn save_session(&self) {
+        let json = self.session_json();
+        self.platform.save_session(&json);
+    }
+
+    // ---- per frame --------------------------------------------------------------------
+
+    /// Once per frame (the tree calls it from layout; the native shell also from `on_frame`):
+    /// keep an edited preview tab, push a changed window title to the platform, and drop a
+    /// close queue whose sheet was dismissed some other way.
+    pub fn sync_frame(&self) {
+        let title = {
+            let mut ws = self.workspace.borrow_mut();
+            ws.pin_edited_previews();
+            ws.window_title()
+        };
+        let mut last = self.ui.window_title.borrow_mut();
+        if last.as_deref() != Some(title.as_str()) {
+            self.platform.set_window_title(&title);
+            *last = Some(title);
+        }
+        drop(last);
+        if !self.ui.confirm_visible.get() && !self.ui.pending_close.borrow().is_empty() {
+            self.ui.pending_close.borrow_mut().clear();
+        }
+    }
+
+    // ---- opening ----------------------------------------------------------------------
+
+    /// A new untitled tab.
+    pub fn new_tab(&self) {
+        self.workspace.borrow_mut().new_tab();
+        changed();
+    }
+
+    /// Ask for files and open them.
+    pub fn open_files_dialog(&self) {
+        let paths = self.platform.pick_open_files();
+        if !paths.is_empty() {
+            self.open_paths(&paths);
+        }
+    }
+
+    /// Ask for a folder and show it in the sidebar.
+    pub fn open_folder_dialog(&self) {
+        if let Some(folder) = self.platform.pick_folder() {
+            self.workspace.borrow_mut().set_sidebar_root(Some(folder));
+            changed();
+        }
+    }
+
+    /// Open files and folders as pinned tabs / the sidebar root; failures go to the status bar.
+    pub fn open_paths(&self, paths: &[PathBuf]) {
+        let failures = self
+            .workspace
+            .borrow_mut()
+            .open_paths(&*self.platform, paths);
+        match failures.first() {
+            Some(f) => {
+                self.set_message(format!("Could not open {}: {}", f.path.display(), f.error))
+            }
+            None => changed(),
+        }
+    }
+
+    /// Open `path` as the preview tab (a single click in the sidebar).
+    pub fn open_preview(&self, path: &Path) {
+        let result = self
+            .workspace
+            .borrow_mut()
+            .open_preview(&*self.platform, path);
+        match result {
+            Ok(_) => changed(),
+            Err(err) => self.set_message(format!("Could not open {}: {err}", path.display())),
+        }
+    }
+
+    /// Open `path` as an ordinary tab (a double click in the sidebar).
+    pub fn open_pinned(&self, path: &Path) {
+        self.open_paths(&[path.to_path_buf()]);
+    }
+
+    // ---- saving -----------------------------------------------------------------------
+
+    /// Save the active tab (untitled ones ask for a name).
+    pub fn save_active(&self) {
+        let result = self.workspace.borrow_mut().save_active(&*self.platform);
+        self.report_save(result);
+    }
+
+    /// Save the active tab under a new name.
+    pub fn save_active_as(&self) {
+        let result = self.workspace.borrow_mut().save_active_as(&*self.platform);
+        self.report_save(result);
+    }
+
+    /// Save every dirty tab.
+    pub fn save_all(&self) {
+        let failures = self.workspace.borrow_mut().save_all(&*self.platform);
+        match failures.first() {
+            Some((index, err)) => {
+                let name = self.name_at(*index);
+                self.set_message(format!("{name}: {err}"));
+            }
+            None => self.set_message("Saved all"),
+        }
+    }
+
+    fn report_save(&self, result: Result<SaveOutcome, crate::document::SaveError>) {
+        match result {
+            Ok(SaveOutcome::Saved) => {
+                let name = self
+                    .workspace
+                    .borrow()
+                    .active_document()
+                    .map(|d| d.name().to_owned())
+                    .unwrap_or_default();
+                self.set_message(format!("Saved {name}"));
+            }
+            Ok(SaveOutcome::Cancelled) => changed(),
+            Err(err) => self.set_message(err.to_string()),
+        }
+    }
+
+    fn name_at(&self, index: usize) -> String {
+        self.workspace
+            .borrow()
+            .document(index)
+            .map(|d| d.name().to_owned())
+            .unwrap_or_default()
+    }
+
+    // ---- tabs -------------------------------------------------------------------------
+
+    pub fn activate(&self, index: usize) {
+        self.workspace.borrow_mut().activate(index);
+        changed();
+    }
+
+    pub fn next_tab(&self) {
+        self.workspace.borrow_mut().next_tab();
+        changed();
+    }
+
+    pub fn prev_tab(&self) {
+        self.workspace.borrow_mut().prev_tab();
+        changed();
+    }
+
+    /// Keep a preview tab open (make it an ordinary tab).
+    pub fn pin(&self, index: usize) {
+        self.workspace.borrow_mut().pin(index);
+        changed();
+    }
+
+    /// Move tab `from` to position `to`.
+    pub fn move_tab(&self, from: usize, to: usize) {
+        self.workspace.borrow_mut().move_tab(from, to);
+        changed();
+    }
+
+    /// Close tab `index`, asking first when it has unsaved changes.
+    pub fn close_tab(&self, index: usize) {
+        let id = self.workspace.borrow().document(index).map(doc_id);
+        if let Some(id) = id {
+            self.queue_close(vec![id]);
+        }
+    }
+
+    /// Close the active tab (Ctrl+W).
+    pub fn close_active(&self) {
+        let active = self.workspace.borrow().active_index();
+        if let Some(index) = active {
+            self.close_tab(index);
+        }
+    }
+
+    /// Close every other tab; the dirty ones ask first.
+    pub fn close_others(&self, keep: usize) {
+        let ids = {
+            let mut ws = self.workspace.borrow_mut();
+            let dirty = ws.close_others(keep);
+            ids_at(&ws, &dirty)
+        };
+        self.queue_close(ids);
+    }
+
+    /// Close the tabs right of `index`; the dirty ones ask first.
+    pub fn close_to_right(&self, index: usize) {
+        let ids = {
+            let mut ws = self.workspace.borrow_mut();
+            let dirty = ws.close_to_right(index);
+            ids_at(&ws, &dirty)
+        };
+        self.queue_close(ids);
+    }
+
+    /// Put tab `index`'s full path on the clipboard.
+    pub fn copy_path(&self, index: usize) {
+        let path = self
+            .workspace
+            .borrow()
+            .document(index)
+            .and_then(|d| d.path().map(|p| p.display().to_string()));
+        if let Some(path) = path {
+            agg_gui::clipboard::set_text(&path);
+            self.set_message(format!("Copied {path}"));
+        }
+    }
+
+    /// Show tab `index`'s folder in the sidebar.
+    pub fn reveal_in_sidebar(&self, index: usize) {
+        let folder = self
+            .workspace
+            .borrow()
+            .document(index)
+            .and_then(|d| d.path().and_then(Path::parent).map(Path::to_path_buf));
+        if let Some(folder) = folder {
+            self.workspace.borrow_mut().set_sidebar_root(Some(folder));
+            changed();
+        }
+    }
+
+    // ---- the close queue and its confirm sheet ----------------------------------------
+
+    fn queue_close(&self, ids: Vec<DocId>) {
+        self.ui.pending_close.borrow_mut().extend(ids);
+        self.run_close_queue();
+    }
+
+    /// Close queued tabs until one needs asking (then show the sheet) or the queue is empty.
+    fn run_close_queue(&self) {
+        loop {
+            let front = self.ui.pending_close.borrow().front().copied();
+            let Some(id) = front else {
+                self.ui.confirm_visible.set(false);
+                break;
+            };
+            let mut ws = self.workspace.borrow_mut();
+            let Some(index) = index_of(&ws, id) else {
+                drop(ws);
+                self.ui.pending_close.borrow_mut().pop_front();
+                continue;
+            };
+            match ws.close(index) {
+                CloseOutcome::Closed | CloseOutcome::NoSuchTab => {
+                    drop(ws);
+                    self.ui.pending_close.borrow_mut().pop_front();
+                }
+                CloseOutcome::NeedsConfirm => {
+                    ws.activate(index);
+                    drop(ws);
+                    self.ui.confirm_visible.set(true);
+                    self.ui
+                        .confirm_version
+                        .set(self.ui.confirm_version.get().wrapping_add(1));
+                    break;
+                }
+            }
+        }
+        changed();
+    }
+
+    /// The sheet's Save: save the tab (asking for a name if untitled), close it, go on.
+    pub fn confirm_save(&self) {
+        let front = self.ui.pending_close.borrow().front().copied();
+        let Some(id) = front else {
+            return self.confirm_cancel();
+        };
+        let index = index_of(&self.workspace.borrow(), id);
+        let Some(index) = index else {
+            self.ui.pending_close.borrow_mut().pop_front();
+            return self.run_close_queue();
+        };
+        let result = self
+            .workspace
+            .borrow_mut()
+            .save_at(&*self.platform, index, false);
+        match result {
+            Ok(SaveOutcome::Saved) => self.run_close_queue(),
+            Ok(SaveOutcome::Cancelled) => self.confirm_cancel(),
+            Err(err) => {
+                self.confirm_cancel();
+                self.set_message(err.to_string());
+            }
+        }
+    }
+
+    /// The sheet's Don't Save: close the tab, dropping its changes, go on.
+    pub fn confirm_discard(&self) {
+        let front = self.ui.pending_close.borrow_mut().pop_front();
+        if let Some(id) = front {
+            let mut ws = self.workspace.borrow_mut();
+            if let Some(index) = index_of(&ws, id) {
+                ws.force_close(index);
+            }
+        }
+        self.run_close_queue();
+    }
+
+    /// The sheet's Cancel (or Escape): keep the tab and stop closing.
+    pub fn confirm_cancel(&self) {
+        self.ui.pending_close.borrow_mut().clear();
+        self.ui.confirm_visible.set(false);
+        changed();
+    }
+
+    // ---- view toggles -----------------------------------------------------------------
+
+    pub fn toggle_sidebar(&self) {
+        self.workspace.borrow_mut().toggle_sidebar();
+        changed();
+    }
+
+    pub fn toggle_word_wrap(&self) {
+        let mut ws = self.workspace.borrow_mut();
+        let on = !ws.word_wrap();
+        ws.set_word_wrap(on);
+        drop(ws);
+        changed();
+    }
+
+    /// Flip between the dark and light themes.
+    pub fn toggle_theme(&self) {
+        let dark = {
+            let mut ws = self.workspace.borrow_mut();
+            let dark = !ws.dark_theme();
+            ws.set_dark_theme(dark);
+            dark
+        };
+        apply_theme(dark);
+        changed();
+    }
+
+    pub fn set_markdown_view(&self, view: MarkdownView) {
+        self.workspace.borrow_mut().set_markdown_view(view);
+        changed();
+    }
+
+    /// Switch the active document between LF and CRLF (the status bar's line-ending item); a
+    /// classic-Mac CR document goes to LF.
+    pub fn toggle_line_ending(&self) {
+        let mut ws = self.workspace.borrow_mut();
+        if let Some(doc) = ws.active_document_mut() {
+            let next = match doc.line_ending() {
+                LineEnding::Lf => LineEnding::CrLf,
+                LineEnding::CrLf | LineEnding::Cr => LineEnding::Lf,
+            };
+            doc.set_line_ending(next);
+        }
+        drop(ws);
+        changed();
+    }
+}
+
+/// Install the dark or light visuals.
+pub fn apply_theme(dark: bool) {
+    agg_gui::set_visuals(if dark {
+        Visuals::dark()
+    } else {
+        Visuals::light()
+    });
+}
+
+/// Ask for a new frame after a change made outside a widget's own event handling.
+fn changed() {
+    agg_gui::animation::request_draw();
+}
+
+/// The index of the open document with identity `id`.
+fn index_of(ws: &Workspace, id: DocId) -> Option<usize> {
+    ws.documents().iter().position(|d| doc_id(d) == id)
+}
+
+fn ids_at(ws: &Workspace, indices: &[usize]) -> Vec<DocId> {
+    indices
+        .iter()
+        .filter_map(|&i| ws.document(i).map(doc_id))
+        .collect()
+}
