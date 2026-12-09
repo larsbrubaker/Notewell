@@ -14,7 +14,12 @@
 //!
 //! A first visit (no saved session) shows the sample folder with `README.md` open. The
 //! session is saved when the page is hidden or closed (`visibilitychange` / `pagehide`) and
-//! every few seconds while it changes.
+//! every few seconds while it changes. While the theme is System it follows the browser's
+//! `prefers-color-scheme` (agg-gui's `detect_system_theme`), checked from the idle hook, which
+//! also runs the disk watcher (`AppState::poll_disk`; nothing else writes the memory files,
+//! so it only ever finds Notewell's own saves, which it ignores). The zoom shortcuts
+//! (Ctrl+= / Ctrl+- / Ctrl+0) are claimed so they zoom the editor rather than the page;
+//! Ctrl+Shift+T is not claimable (the browser keeps it to reopen its own tabs).
 //!
 //! On native targets the crate is empty (a workspace member only so fmt and clippy cover it).
 
@@ -32,7 +37,8 @@ use agg_gui_web_shell::{
 use notewell_core::samples::{demo_path, demo_platform, DEMO_ROOT};
 use notewell_core::workspace::APP_NAME;
 use notewell_core::{
-    build_app, install_theme_and_fonts, AppState, DirEntry, MemoryPlatform, Platform, Workspace,
+    build_app, install_theme_and_fonts, AppState, DirEntry, FileStamp, MemoryPlatform, Platform,
+    Workspace,
 };
 use wasm_bindgen::prelude::*;
 use web_time::{Duration, Instant};
@@ -59,6 +65,10 @@ impl Platform for WebPlatform {
 
     fn write_file(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
         self.files.write_file(path, bytes)
+    }
+
+    fn file_stamp(&self, path: &Path) -> Option<FileStamp> {
+        self.files.file_stamp(path)
     }
 
     fn list_dir(&self, path: &Path) -> io::Result<Vec<DirEntry>> {
@@ -108,7 +118,11 @@ pub fn main() -> Result<(), JsValue> {
         .with_claimed_shortcut('o')
         .with_claimed_shortcut('b')
         .with_claimed_shortcut('n')
-        .with_claimed_shortcut('w');
+        .with_claimed_shortcut('w')
+        .with_claimed_shortcut('=')
+        .with_claimed_shortcut('+')
+        .with_claimed_shortcut('-')
+        .with_claimed_shortcut('0');
     start(config, |init| {
         let fonts = install_theme_and_fonts(init.device_scale()).map_err(WebShellError::app)?;
         let platform = Rc::new(WebPlatform {
@@ -134,7 +148,8 @@ pub fn main() -> Result<(), JsValue> {
     .map_err(|err| JsValue::from_str(&err.to_string()))
 }
 
-/// The app side of the frame loop: session saving.
+/// The app side of the frame loop: session saving, and following the browser's light / dark
+/// setting while the theme is System.
 struct Host {
     state: AppState,
     last_check: Instant,
@@ -153,6 +168,9 @@ impl Host {
 
 impl WebShellHost for Host {
     fn on_idle(&mut self, _app: &mut App, control: &mut WebShellControl<'_>) {
+        // Follow the page's `prefers-color-scheme` while on System (throttled inside).
+        self.state.poll_system_theme();
+        self.state.poll_disk();
         if self.last_check.elapsed() >= AUTOSAVE_EVERY && control.pointer_idle() {
             self.last_check = Instant::now();
             self.save_if_changed();

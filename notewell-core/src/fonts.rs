@@ -27,14 +27,14 @@ pub mod fa {
     pub const FLOPPY_O: char = '\u{f0c7}';
     /// Save all (`files-o`).
     pub const FILES_O: char = '\u{f0c5}';
-    /// Toggle the sidebar (`columns`).
-    pub const COLUMNS: char = '\u{f0db}';
     /// Word wrap (`level-down`, a wrapping arrow).
     pub const LEVEL_DOWN: char = '\u{f149}';
-    /// Switch to the light theme (`sun-o`).
+    /// The light theme (`sun-o`): the theme button while light, the menu's Light row.
     pub const SUN_O: char = '\u{f185}';
-    /// Switch to the dark theme (`moon-o`).
+    /// The dark theme (`moon-o`): the theme button while dark, the menu's Dark row.
     pub const MOON_O: char = '\u{f186}';
+    /// Follow the OS theme (`desktop`): the theme menu's System row.
+    pub const DESKTOP: char = '\u{f108}';
     /// Close a tab (`times`).
     pub const TIMES: char = '\u{f00d}';
     /// A tab's unsaved mark (`circle`).
@@ -55,18 +55,30 @@ pub mod fa {
     pub const FILE_CODE_O: char = '\u{f1c9}';
     /// The read-only banner (`lock`).
     pub const LOCK: char = '\u{f023}';
+    /// Find (`search`).
+    pub const SEARCH: char = '\u{f002}';
+    /// The previous match (`arrow-up`).
+    pub const ARROW_UP: char = '\u{f062}';
+    /// The next match (`arrow-down`).
+    pub const ARROW_DOWN: char = '\u{f063}';
+    /// The changed-on-disk and deleted-on-disk banners (`exclamation-triangle`).
+    pub const EXCLAMATION_TRIANGLE: char = '\u{f071}';
+    /// A recent file in the Recent menu (`history`).
+    pub const HISTORY: char = '\u{f1da}';
+    /// Clear the recent files (`trash-o`).
+    pub const TRASH_O: char = '\u{f014}';
 
     /// Every code point above, for the coverage test.
-    pub const ALL: [char; 19] = [
+    pub const ALL: [char; 25] = [
         FILE_O,
         FOLDER_OPEN,
         SITEMAP,
         FLOPPY_O,
         FILES_O,
-        COLUMNS,
         LEVEL_DOWN,
         SUN_O,
         MOON_O,
+        DESKTOP,
         TIMES,
         CIRCLE,
         PLUS,
@@ -77,6 +89,12 @@ pub mod fa {
         FILE_TEXT_O,
         FILE_CODE_O,
         LOCK,
+        SEARCH,
+        ARROW_UP,
+        ARROW_DOWN,
+        EXCLAMATION_TRIANGLE,
+        HISTORY,
+        TRASH_O,
     ];
 }
 
@@ -91,8 +109,9 @@ pub struct Fonts {
     pub icons: Arc<Font>,
 }
 
-/// Install the device scale and the system font, and load the faces. The theme (dark or light)
-/// follows the workspace and is installed by `ui::AppState::new`.
+/// Install the device scale and the system font, and load the faces. The theme (System, Light
+/// or Dark, resolved against the OS) follows the workspace and is installed by
+/// `ui::AppState::new`.
 pub fn install_theme_and_fonts(device_scale: f64) -> Result<Fonts, &'static str> {
     set_device_scale(device_scale);
     let ui = Arc::new(standard_ui_font());

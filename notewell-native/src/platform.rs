@@ -3,7 +3,8 @@
 //! Files through `std::fs` (saves are atomic: a temporary file beside the target, flushed to
 //! disk, then renamed over it, so a failed save never leaves a half-written file), folder
 //! listings sorted the way the sidebar shows them (`notewell_core::platform::sort_entries`),
-//! paths compared in their real form (`canonical_path`), the OS open / folder / save dialogs
+//! paths compared in their real form (`canonical_path`), file stamps (length and modified time,
+//! for noticing changes under open tabs) from the file's metadata, the OS open / folder / save dialogs
 //! through `rfd`,
 //! the session as `session.json` in the user's config folder (`dirs::config_dir()/Notewell`),
 //! and the window title through the winit window agg-gui-shell made (set once the window
@@ -18,7 +19,7 @@ use std::sync::Arc;
 
 use agg_gui_shell::winit::window::Window;
 use notewell_core::platform::{lexical_normalize, sort_entries};
-use notewell_core::{DirEntry, Platform};
+use notewell_core::{DirEntry, FileStamp, Platform};
 
 /// The desktop platform (see the module header).
 #[derive(Default)]
@@ -49,6 +50,25 @@ impl Platform for NativePlatform {
 
     fn write_file(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
         write_atomically(path, bytes)
+    }
+
+    /// Length and modified time from the metadata (links followed); `None` for a folder or a
+    /// path that cannot be looked at. A file system without modified times stamps 0, leaving
+    /// the length alone to notice changes.
+    fn file_stamp(&self, path: &Path) -> Option<FileStamp> {
+        let meta = std::fs::metadata(path).ok()?;
+        if !meta.is_file() {
+            return None;
+        }
+        let modified = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_nanos());
+        Some(FileStamp {
+            len: meta.len(),
+            modified,
+        })
     }
 
     /// The real path (links resolved, the file system's spelling) when the file exists, without
@@ -234,6 +254,23 @@ mod tests {
         assert!(!dir.join(".folder.notewell-tmp").exists());
         // A missing folder fails before anything is written.
         assert!(p.write_file(&dir.join("nowhere/a.txt"), b"x").is_err());
+        std::fs::remove_dir_all(&dir).expect("clean up");
+    }
+
+    #[test]
+    fn stamps_follow_writes_and_vanish_with_the_file() {
+        let dir = scratch("stamp");
+        let file = dir.join("a.txt");
+        let p = NativePlatform::new();
+        assert_eq!(p.file_stamp(&file), None);
+        p.write_file(&file, b"one").expect("write");
+        let first = p.file_stamp(&file).expect("stamp");
+        assert_eq!(first.len, 3);
+        p.write_file(&file, b"three").expect("write");
+        assert_eq!(p.file_stamp(&file).expect("stamp").len, 5);
+        assert_eq!(p.file_stamp(&dir), None, "a folder has no stamp");
+        std::fs::remove_file(&file).expect("remove");
+        assert_eq!(p.file_stamp(&file), None);
         std::fs::remove_dir_all(&dir).expect("clean up");
     }
 

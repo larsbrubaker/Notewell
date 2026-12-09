@@ -22,7 +22,19 @@ Notewell's own source code.
   opens read-only, and saves replace the file only once the new copy is fully written.
 - **Languages** — Rust, C, C++, C#, Java, JavaScript, TypeScript, Python, Go, TOML, JSON,
   YAML, shell, PowerShell, HTML, XML, CSS, SQL and Markdown.
-- **Picks up where you left off** — open tabs, including unsaved text, come back next time.
+- **Light and dark** — follows your system's light or dark setting (the browser's in the web
+  demo) and switches when you change it; the theme button in the toolbar pins Light or Dark
+  instead, and remembers your choice.
+- **Changed on disk** — a file another program changes reloads by itself (the caret stays
+  put); if you have unsaved edits, a banner asks whether to reload or keep yours, and saving
+  over someone else's change asks first. A deleted file's tab is struck through, and saving
+  brings the file back.
+- **Recent files** — right-click (or long-press) the Open button for the last 15 files you
+  opened; Ctrl+Shift+T reopens the tab you just closed.
+- **Zoom** — Ctrl+= / Ctrl+- / Ctrl+0 or Ctrl+mouse wheel scale the document text from 50% to
+  300% (the app around it stays put); the status bar shows the zoom, and a click on it resets.
+- **Picks up where you left off** — open tabs, including unsaved text, come back next time,
+  with the recent files and the zoom.
 
 ## Build and run
 
@@ -35,6 +47,9 @@ cd rust-apps/Notewell
 cargo run --release -p notewell-native -- path/to/a/folder-or-file
 ```
 
+On macOS you can double-click `run-mac.command` (or run `./run-mac.command [PATH...]`);
+on Windows, double-click `run-windows.cmd` (or run `run-windows.cmd [PATH...]`).
+
 ## Keyboard
 
 | Keys | Action |
@@ -42,8 +57,17 @@ cargo run --release -p notewell-native -- path/to/a/folder-or-file
 | Ctrl+N / Ctrl+O / Ctrl+Shift+O | New tab / open files / open folder |
 | Ctrl+S / Ctrl+Shift+S / Ctrl+Alt+S | Save / save as / save all |
 | Ctrl+W, middle-click a tab | Close tab |
+| Ctrl+Shift+T | Reopen the last closed tab (desktop only; the browser keeps it) |
+| Right-click / long-press the Open button | Recent files |
 | Ctrl+PageDown / Ctrl+PageUp | Next / previous tab |
 | Ctrl+B | Show or hide the sidebar (outside the Markdown editor, where it is bold) |
+| Ctrl+F | Find (the selection, if one line, becomes the query) |
+| Ctrl+H (Cmd+Option+F on macOS, where Cmd+H hides the app) | Find and replace |
+| F3 / Shift+F3, Enter / Shift+Enter in the find bar | Next / previous match |
+| Ctrl+G, click "Ln x, Col y" | Go to line (`line` or `line:column`) |
+| Ctrl+= or Ctrl++, Ctrl+wheel forward | Zoom in |
+| Ctrl+-, Ctrl+wheel back | Zoom out |
+| Ctrl+0, click the zoom in the status bar | Zoom back to 100% |
 
 On macOS, Cmd takes the place of Ctrl.
 

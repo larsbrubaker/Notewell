@@ -11,7 +11,7 @@ use std::rc::Rc;
 
 use agg_gui::{
     find_widget_by_type, find_widget_screen_rect, App, Framebuffer, GfxCtx, Key, Modifiers,
-    MouseButton, Point, Rect, Size, TextArea, Widget,
+    MouseButton, Point, Rect, Size, TextArea, ThemePreference, Widget,
 };
 use notewell_core::samples::{demo_path, demo_platform, DEMO_ROOT};
 use notewell_core::ui::doc_tabs::DocTabs;
@@ -41,7 +41,13 @@ impl Harness {
         let platform: Rc<MemoryPlatform> = Rc::new(platform);
         let mut workspace = Workspace::new();
         workspace.set_sidebar_root(Some(PathBuf::from(DEMO_ROOT)));
-        let state = AppState::new(workspace, platform as Rc<dyn Platform>, fonts);
+        // The OS reads as Dark, so the pixels do not depend on the host's theme.
+        let state = AppState::with_theme_detector(
+            workspace,
+            platform as Rc<dyn Platform>,
+            fonts,
+            Rc::new(|| ThemePreference::Dark),
+        );
         let app = build_app(state.clone());
         let mut h = Harness { state, app, size };
         h.settle();
@@ -373,14 +379,14 @@ fn split_and_source_views_paint() {
 }
 
 #[test]
-fn the_theme_toggle_repaints() {
+fn choosing_the_light_theme_repaints() {
     let mut h = Harness::new(DESKTOP);
     h.open(&["notewell-core/src/samples.rs"]);
     let dark = h.frame();
-    h.state.toggle_theme();
+    h.state.set_theme_preference(ThemePreference::Light);
     h.settle();
     let light = h.frame();
-    assert!(!h.state.workspace().borrow().dark_theme());
+    assert!(!h.state.workspace().borrow().is_dark());
     let luma = |px: &[u8], x: usize, y: usize| {
         let i = (y * DESKTOP.width as usize + x) * 4;
         u32::from(px[i]) + u32::from(px[i + 1]) + u32::from(px[i + 2])

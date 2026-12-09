@@ -24,20 +24,30 @@
 //! - a path that appears twice (however spelt, see [`Workspace::find`]) gets one tab;
 //! - corrupt or unknown JSON gives an empty workspace (never a panic).
 //!
+//! Every restored document remembers its file's stamp as of the restore (taken before the
+//! read), so the disk watcher (`disk_watch.rs`) notices later changes. An unreadable file's tab
+//! remembers none, so the watcher retries the read at every check and reloads a clean tab once
+//! the file reads (a lock released, a drive plugged back in); a file missing at
+//! restore that comes back with unsaved text is marked as deleted and kept open
+//! (`DiskState::DeletedKept`), so its tab shows the file is missing without asking again.
+//!
+//! The session also keeps the recent files (`recent.rs`) and the editor zoom.
+//!
 //! What the user should hear about (a conflict, recovered text, an unreadable file) goes to
 //! [`Workspace::take_notices`] for the status bar.
 
 use std::io;
 use std::path::{Path, PathBuf};
 
+use agg_gui::ThemePreference;
 use serde::{Deserialize, Serialize};
 
-use crate::document::{Document, MarkdownView};
+use crate::document::{DiskState, Document, MarkdownView};
 use crate::encoding::{LineEnding, TextEncoding};
 use crate::fingerprint::Fingerprint;
 use crate::language::Language;
 use crate::platform::Platform;
-use crate::workspace::Workspace;
+use crate::workspace::{Workspace, ZOOM_DEFAULT};
 
 /// The session format version, bumped on incompatible changes (older versions are ignored).
 const SESSION_VERSION: u32 = 1;
@@ -55,10 +65,27 @@ struct SessionFile {
     sidebar_visible: bool,
     #[serde(default)]
     word_wrap: bool,
-    #[serde(default = "yes")]
-    dark_theme: bool,
+    /// `"system"`, `"light"` or `"dark"` (`ThemePreference::key`); unknown loads as System,
+    /// missing falls back to `dark_theme`.
+    #[serde(default)]
+    theme: Option<String>,
+    /// Older sessions' sun/moon toggle, read only when `theme` is missing. Dark was the
+    /// default, so `false` was a real choice and loads as Light; `true` (or nothing) loads as
+    /// System. Never written.
+    #[serde(default, skip_serializing)]
+    dark_theme: Option<bool>,
     #[serde(default)]
     untitled_counter: u32,
+    /// The recent files, most recent first.
+    #[serde(default)]
+    recent: Vec<PathBuf>,
+    /// The editor zoom in percent (missing: 100).
+    #[serde(default = "zoom_default")]
+    zoom: u32,
+}
+
+fn zoom_default() -> u32 {
+    ZOOM_DEFAULT
 }
 
 #[derive(Serialize, Deserialize)]
@@ -120,8 +147,11 @@ impl Workspace {
             sidebar_root: self.sidebar_root.clone(),
             sidebar_visible: self.sidebar_visible,
             word_wrap: self.word_wrap,
-            dark_theme: self.dark_theme,
+            theme: Some(self.theme.key().to_owned()),
+            dark_theme: None,
             untitled_counter: self.untitled_counter,
+            recent: self.recent.clone(),
+            zoom: self.zoom,
         };
         // Serialising plain structs of strings, numbers and enums cannot fail.
         serde_json::to_string_pretty(&file).unwrap_or_default()
@@ -153,8 +183,14 @@ impl Workspace {
         ws.sidebar_root = file.sidebar_root;
         ws.sidebar_visible = file.sidebar_visible;
         ws.word_wrap = file.word_wrap;
-        ws.dark_theme = file.dark_theme;
+        ws.theme = match (file.theme.as_deref(), file.dark_theme) {
+            (Some(key), _) => ThemePreference::from_key(key).unwrap_or(ThemePreference::System),
+            (None, Some(false)) => ThemePreference::Light,
+            (None, _) => ThemePreference::System,
+        };
         ws.untitled_counter = file.untitled_counter;
+        ws.set_recent(platform, file.recent);
+        ws.set_zoom(file.zoom);
         let mut active = 0;
         for (i, tab) in file.tabs.into_iter().enumerate() {
             let repeat = tab.path.as_deref().and_then(|p| ws.find(platform, p));
@@ -196,10 +232,11 @@ fn restore_tab(platform: &dyn Platform, tab: SessionTab, default: LineEnding) ->
         notice: None,
     };
     match tab.path.clone() {
-        Some(path) => match platform.read_file(&path) {
-            Ok(bytes) => {
+        Some(path) => match (platform.file_stamp(&path), platform.read_file(&path)) {
+            (stamp, Ok(bytes)) => {
                 let disk = Fingerprint::of(&bytes);
                 let mut doc = Document::from_bytes(path.clone(), bytes, default);
+                doc.set_disk_stamp(stamp);
                 let name = doc.name().to_owned();
                 match tab.unsaved_text.clone() {
                     None => restored.documents.push(doc),
@@ -232,7 +269,7 @@ fn restore_tab(platform: &dyn Platform, tab: SessionTab, default: LineEnding) ->
                     }
                 }
             }
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            (_, Err(err)) if err.kind() == io::ErrorKind::NotFound => {
                 if let Some(text) = tab.unsaved_text.clone() {
                     let mut doc = Document::with_unsaved_text(
                         Some(path),
@@ -242,10 +279,11 @@ fn restore_tab(platform: &dyn Platform, tab: SessionTab, default: LineEnding) ->
                         tab.line_ending,
                     );
                     doc.set_base_fingerprint(tab.base);
+                    doc.set_disk_state(DiskState::DeletedKept);
                     restored.documents.push(doc);
                 }
             }
-            Err(err) => {
+            (_, Err(err)) => {
                 let mut doc = Document::unreadable(
                     path.clone(),
                     &err,
@@ -254,6 +292,8 @@ fn restore_tab(platform: &dyn Platform, tab: SessionTab, default: LineEnding) ->
                     tab.line_ending,
                 );
                 doc.set_base_fingerprint(tab.base);
+                // No stamp: the file was never read, so every disk check tries again, and a
+                // clean tab reloads (and stops being read-only) once the file reads.
                 restored.notice = Some(format!(
                     "Could not read {}: {err}; its tab is read-only",
                     path.display()

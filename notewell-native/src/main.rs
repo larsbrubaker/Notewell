@@ -7,9 +7,14 @@
 //!
 //! The session is saved when the window closes (unsaved text included, so closing never asks,
 //! as in Windows 11 Notepad), when the loop exits, and every 30 seconds of idle time when it
-//! changed. `NOTEWELL_SCREENSHOT=out.png` (with `NOTEWELL_SCREENSHOT_FRAMES=n`, default 10)
-//! paints a few frames, writes the window to the file and exits; that mode neither reads nor
-//! writes the session, so the picture depends only on the command line.
+//! changed. The theme follows the OS while the user's choice is System: each frame and idle
+//! pass asks `AppState::poll_system_theme`, and the files under the open tabs are looked at
+//! every couple of seconds (`AppState::poll_disk`) from the same places, so a file changed by
+//! another program is reloaded or flagged.
+//!
+//! `NOTEWELL_SCREENSHOT=out.png` (with `NOTEWELL_SCREENSHOT_FRAMES=n`, default 10) paints a
+//! few frames, writes the window to the file and exits; that mode neither reads nor writes the
+//! session, so the picture depends only on the command line.
 
 mod platform;
 
@@ -107,6 +112,11 @@ impl ShellHost for Host {
     }
 
     fn on_idle(&mut self, _app: &mut App, control: &mut ShellControl<'_>) {
+        // Follow the OS theme while on System (throttled inside to every couple of seconds);
+        // the loop wakes for the window's own theme-changed event.
+        self.state.poll_system_theme();
+        // Notice files changed or deleted under open tabs (also throttled inside).
+        self.state.poll_disk();
         if self.last_check.elapsed() >= AUTOSAVE_EVERY && control.pointer_idle() {
             self.last_check = Instant::now();
             self.save_session();

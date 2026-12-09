@@ -4,7 +4,8 @@
 //! strip over the workspace: each tab shows its disambiguated title (faux italic and dimmed
 //! for the preview tab), a dot while it has unsaved changes (an × on hover), and an × close
 //! button; the
-//! active tab takes the editor's background and an accent line. A click activates, a
+//! active tab takes the editor's background and an accent line. A tab whose file was deleted
+//! on disk has its title struck through (and its tooltip says so). A click activates, a
 //! double click pins a preview tab, a middle click closes; the wheel (either axis) scrolls the
 //! strip sideways when the tabs do not fit, and the active tab is scrolled into view whenever
 //! it changes. A + after the last tab opens a new one. Right-click opens the tab menu
@@ -47,6 +48,8 @@ struct TabSlot {
     title: String,
     full_title: String,
     id: DocId,
+    /// The file is gone from disk.
+    missing: bool,
 }
 
 /// The document tab strip (see the module header).
@@ -91,6 +94,11 @@ impl DocTabs {
     /// The titles as drawn (elided to fit), left to right.
     pub fn titles(&self) -> Vec<String> {
         self.slots.iter().map(|s| s.title.clone()).collect()
+    }
+
+    /// Which tabs are drawn as missing on disk (struck through), left to right.
+    pub fn missing_marks(&self) -> Vec<bool> {
+        self.slots.iter().map(|s| s.missing).collect()
     }
 
     /// How far the strip is scrolled sideways (0 = first tab at the left edge).
@@ -151,8 +159,15 @@ impl DocTabs {
                 x,
                 w,
                 title: elide(&font, FONT_SIZE, &title, room),
-                full_title: doc.path().map(|p| p.display().to_string()).unwrap_or(title),
+                full_title: match doc.path() {
+                    Some(p) if doc.disk_state().is_missing() => {
+                        format!("{} (deleted on disk)", p.display())
+                    }
+                    Some(p) => p.display().to_string(),
+                    None => title,
+                },
                 id: doc_id(doc),
+                missing: doc.disk_state().is_missing(),
             });
             x += w;
         }
@@ -265,10 +280,18 @@ impl DocTabs {
         };
         ctx.set_fill_color(color);
         let title = &self.slots[index].title;
-        if preview {
-            italic_text(ctx, font, FONT_SIZE, title, r.x + PAD_X, r.height / 2.0);
+        let drawn_w = if preview {
+            italic_text(ctx, font, FONT_SIZE, title, r.x + PAD_X, r.height / 2.0)
         } else {
-            text_left(ctx, font, FONT_SIZE, title, r.x + PAD_X, r.height / 2.0);
+            text_left(ctx, font, FONT_SIZE, title, r.x + PAD_X, r.height / 2.0)
+        };
+        if self.slots[index].missing {
+            // Struck through: the file is gone from disk.
+            fill_rect(
+                ctx,
+                Rect::new(r.x + PAD_X, (r.height / 2.0).round(), drawn_w, 1.0),
+                color,
+            );
         }
         let Some(c) = self.close_rect(index) else {
             return;
@@ -290,7 +313,8 @@ impl DocTabs {
     }
 }
 
-/// Faux italics: `text` drawn like [`text_left`] under a 12° shear about its baseline.
+/// Faux italics: `text` drawn like [`text_left`] under a 12° shear about its baseline;
+/// returns the width drawn.
 fn italic_text(
     ctx: &mut dyn DrawCtx,
     font: &Arc<agg_gui::text::Font>,
@@ -298,11 +322,11 @@ fn italic_text(
     text: &str,
     x: f64,
     cy: f64,
-) {
+) -> f64 {
     ctx.set_font(Arc::clone(font));
     ctx.set_font_size(size);
     let Some(m) = ctx.measure_text(text) else {
-        return;
+        return 0.0;
     };
     let baseline = cy - (m.ascent - m.descent) / 2.0;
     let saved = ctx.transform();
@@ -312,6 +336,7 @@ fn italic_text(
     ctx.set_transform(t);
     ctx.fill_text(text, 0.0, 0.0);
     ctx.set_transform(saved);
+    m.width
 }
 
 impl Widget for DocTabs {

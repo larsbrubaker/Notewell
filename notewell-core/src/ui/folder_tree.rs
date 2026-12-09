@@ -28,8 +28,9 @@ use crate::platform::DirEntry;
 const HIDDEN_NAME: &str = ".git";
 /// Height of one tree row.
 pub const ROW_HEIGHT: f64 = 22.0;
-/// Height of the header above the tree.
-pub const HEADER_HEIGHT: f64 = 30.0;
+/// Height of the header above the tree: the tab strip's, so the header's bottom edge lines
+/// up with the tabs' beside it.
+pub const HEADER_HEIGHT: f64 = super::doc_tabs::TAB_STRIP_HEIGHT;
 const FONT_SIZE: f64 = 13.0;
 const INDENT: f64 = 14.0;
 const LEFT_PAD: f64 = 8.0;
@@ -59,7 +60,8 @@ pub fn build_sidebar(state: &AppState) -> Box<dyn Widget> {
             .with_h_anchor(HAnchor::STRETCH)
             .with_v_anchor(VAnchor::STRETCH)
             .add(Box::new(SidebarHeader::new(state.clone())))
-            .add_flex(Box::new(tree), 1.0),
+            .add_flex(Box::new(tree), 1.0)
+            .with_name("sidebar"),
     )
 }
 

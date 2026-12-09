@@ -10,6 +10,18 @@
 //! and only then is it written to the document (`Document::set_text`), which makes the tab
 //! dirty. The comparison runs after input events (keys, text, clicks — toolbar buttons
 //! included, since their queued edits run in the editor's layout), never on idle frames.
+//!
+//! The view holds its own copy of the text, so anything else that writes the document (a
+//! reload from disk, Replace) bumps the document's outside-edit count, which is in the editor
+//! area's rebuild key (`editor.rs`): the view is rebuilt over the new text. As a second guard,
+//! a view whose count no longer matches the document's never writes back: its text is stale,
+//! and writing it would undo the outside write.
+//!
+//! The editor zoom (`zoom.rs`) scales the whole view through `child_transform`: the rich
+//! editor lays out in a box `1 / zoom` the size and is drawn, hit-tested and fed events
+//! `zoom` times larger, so its text (and its format toolbar) grow while the app around it
+//! does not. The rich editor has no font size of its own to set; its sizes follow agg-gui's
+//! global text-size setting, which would scale the whole app.
 
 use agg_gui::widgets::markdown_editing::{RichLayoutFonts, RichMarkdownEditor, RichThemeColors};
 use agg_gui::{
@@ -31,11 +43,22 @@ pub struct RenderedMarkdown {
     doc: DocId,
     baseline: String,
     input_seen: bool,
+    /// The zoom factor (1.0 at 100%).
+    zoom: f64,
+    /// The document's outside-edit count the view's text is from.
+    outside_edits: u64,
 }
 
 impl RenderedMarkdown {
-    /// The editor over document `doc` holding `text`, coloured for `visuals`.
-    pub fn new(state: &AppState, doc: DocId, text: &str, visuals: &Visuals) -> RenderedMarkdown {
+    /// The editor over document `doc` holding `text` (as of the document's outside-edit count
+    /// `outside_edits`), coloured for `visuals`.
+    pub fn new(
+        state: &AppState,
+        doc: DocId,
+        text: &str,
+        outside_edits: u64,
+        visuals: &Visuals,
+    ) -> RenderedMarkdown {
         let fonts = state.fonts();
         let layout_fonts = RichLayoutFonts {
             regular: fonts.ui.clone(),
@@ -63,7 +86,17 @@ impl RenderedMarkdown {
             doc,
             baseline,
             input_seen: false,
+            zoom: 1.0,
+            outside_edits,
         }
+    }
+
+    /// Draw the view at `zoom` (1.0 is the normal size).
+    pub fn with_zoom(mut self, zoom: f64) -> RenderedMarkdown {
+        if zoom.is_finite() && zoom > 0.0 {
+            self.zoom = zoom;
+        }
+        self
     }
 
     fn editor(&self) -> Option<&RichMarkdownEditor> {
@@ -79,7 +112,8 @@ impl RenderedMarkdown {
         (markdown != self.baseline).then_some(markdown)
     }
 
-    /// Write an edit made here back to the document.
+    /// Write an edit made here back to the document, unless the document was written from
+    /// outside since the view read it (the view is stale and about to be rebuilt).
     fn write_back(&mut self) {
         let Some(markdown) = self.edited_markdown() else {
             return;
@@ -87,7 +121,10 @@ impl RenderedMarkdown {
         let mut ws = self.state.workspace().borrow_mut();
         let index = ws.documents().iter().position(|d| doc_id(d) == self.doc);
         if let Some(doc) = index.and_then(|i| ws.document_mut(i)) {
-            doc.set_text(markdown.clone());
+            if doc.outside_edit_count() != self.outside_edits {
+                return;
+            }
+            doc.set_text_from_rendered_view(markdown.clone());
         }
         drop(ws);
         self.baseline = markdown;
@@ -98,14 +135,16 @@ impl Widget for RenderedMarkdown {
     crate::widget_common!("RenderedMarkdown");
 
     fn layout(&mut self, available: Size) -> Size {
+        let zoom = self.zoom;
         if let Some(child) = self.children.first_mut() {
-            // A margin each side, so text does not run into the splitter bar.
+            // A margin each side, so text does not run into the splitter bar; sizes in the
+            // child's (unzoomed) space.
             let inner = Size::new(
-                (available.width - 2.0 * SIDE_MARGIN).max(0.0),
-                available.height,
+                (available.width - 2.0 * SIDE_MARGIN).max(0.0) / zoom,
+                available.height / zoom,
             );
             let size = child.layout(inner);
-            child.set_bounds(Rect::new(SIDE_MARGIN, 0.0, size.width, size.height));
+            child.set_bounds(Rect::new(SIDE_MARGIN / zoom, 0.0, size.width, size.height));
         }
         // After the child's layout: a toolbar click's queued edit has run by now.
         if std::mem::take(&mut self.input_seen) {
@@ -121,6 +160,10 @@ impl Widget for RenderedMarkdown {
             Rect::new(0.0, 0.0, self.bounds.width, self.bounds.height),
             editor_bg(&v),
         );
+    }
+
+    fn child_transform(&self) -> Option<agg_gui::TransAffine> {
+        (self.zoom != 1.0).then(|| agg_gui::TransAffine::new_scaling_uniform(self.zoom))
     }
 
     fn preview_event(&mut self, event: &Event) -> EventResult {

@@ -34,6 +34,8 @@ agg-gui-web-shell = "0.9"
 web-time = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Find and replace (`notewell-core/src/search.rs`); builds for wasm32.
+regex = "1"
 
 # ---------------------------------------------------------------------------
 # Local development override — see CLAUDE.md "agg-gui is a path dependency".

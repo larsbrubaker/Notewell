@@ -11,9 +11,22 @@
 //! a single click in the sidebar) that the next preview open replaces. Editing a preview or
 //! pinning it makes it an ordinary tab.
 //!
-//! The session save/restore half of the workspace lives in `session.rs`.
+//! The theme is a [`ThemePreference`]: System (the default) follows the OS, Light and Dark
+//! pin one. The workspace keeps the OS theme last read beside it ([`Workspace::system_theme`],
+//! which `AppState` refreshes; the workspace never asks the OS itself), so
+//! [`Workspace::is_dark`] answers the resolved theme without touching the OS and tests can
+//! set it.
+//!
+//! The workspace also keeps the recently opened files and the recently closed tabs
+//! (`recent.rs`), and the editor zoom: one percentage for every tab, like Notepad's, which
+//! scales the document text but not the app's chrome.
+//!
+//! The session save/restore half of the workspace lives in `session.rs`; following the files
+//! on disk (a change or deletion under an open tab) lives in `disk_watch.rs`.
 
 use std::path::{Path, PathBuf};
+
+use agg_gui::ThemePreference;
 
 use crate::document::{Document, MarkdownView, SaveError};
 use crate::encoding::LineEnding;
@@ -21,6 +34,15 @@ use crate::platform::{same_file_path, Platform};
 
 /// The product name, used in the window title.
 pub const APP_NAME: &str = "Notewell";
+
+/// The zoom at which the editor shows its text at the normal size, in percent.
+pub const ZOOM_DEFAULT: u32 = 100;
+/// The smallest zoom, in percent.
+pub const ZOOM_MIN: u32 = 50;
+/// The largest zoom, in percent.
+pub const ZOOM_MAX: u32 = 300;
+/// One zoom step (a key press or a wheel notch), in percent.
+pub const ZOOM_STEP: u32 = 10;
 
 /// What [`Workspace::close`] did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,13 +79,21 @@ pub struct Workspace {
     pub(crate) sidebar_root: Option<PathBuf>,
     pub(crate) sidebar_visible: bool,
     pub(crate) word_wrap: bool,
-    pub(crate) dark_theme: bool,
+    pub(crate) theme: ThemePreference,
+    /// The OS theme last read (Dark or Light), what `System` resolves to.
+    pub(crate) system_theme: ThemePreference,
     pub(crate) version: u64,
     pub(crate) untitled_counter: u32,
     pub(crate) default_line_ending: LineEnding,
     /// Things the user should hear about that happened outside an action (a session restore
     /// that recovered text into a separate tab, say); the UI shows them in the status bar.
     pub(crate) notices: Vec<String>,
+    /// Recently opened files, most recent first (`recent.rs`).
+    pub(crate) recent: Vec<PathBuf>,
+    /// Files of recently closed tabs, most recently closed last (`recent.rs`).
+    pub(crate) closed: Vec<PathBuf>,
+    /// The editor zoom in percent, [`ZOOM_MIN`]..=[`ZOOM_MAX`].
+    pub(crate) zoom: u32,
 }
 
 impl Default for Workspace {
@@ -73,7 +103,8 @@ impl Default for Workspace {
 }
 
 impl Workspace {
-    /// No tabs, sidebar shown (once it has a root), word wrap off, dark theme.
+    /// No tabs, sidebar shown (once it has a root), word wrap off, the theme following the OS
+    /// (read as Dark until `AppState` asks the OS).
     pub fn new() -> Workspace {
         Workspace {
             documents: Vec::new(),
@@ -81,11 +112,15 @@ impl Workspace {
             sidebar_root: None,
             sidebar_visible: true,
             word_wrap: false,
-            dark_theme: true,
+            theme: ThemePreference::System,
+            system_theme: ThemePreference::Dark,
             version: 0,
             untitled_counter: 0,
             default_line_ending: LineEnding::platform_default(),
             notices: Vec::new(),
+            recent: Vec::new(),
+            closed: Vec::new(),
+            zoom: ZOOM_DEFAULT,
         }
     }
 
@@ -159,13 +194,38 @@ impl Workspace {
         self.word_wrap
     }
 
-    pub fn dark_theme(&self) -> bool {
-        self.dark_theme
+    /// The theme the user chose: System (follow the OS), Light or Dark.
+    pub fn theme(&self) -> ThemePreference {
+        self.theme
+    }
+
+    /// The OS theme last read (Dark or Light).
+    pub fn system_theme(&self) -> ThemePreference {
+        self.system_theme
+    }
+
+    /// The theme in effect: the chosen one, or the OS theme while following it. Never
+    /// `System`.
+    pub fn resolved_theme(&self) -> ThemePreference {
+        match self.theme {
+            ThemePreference::System => self.system_theme,
+            pinned => pinned,
+        }
+    }
+
+    /// Whether the resolved theme is dark; the palettes and the rebuild keys read this.
+    pub fn is_dark(&self) -> bool {
+        self.resolved_theme() == ThemePreference::Dark
     }
 
     /// The line ending new and break-less files get (the platform's by default).
     pub fn default_line_ending(&self) -> LineEnding {
         self.default_line_ending
+    }
+
+    /// The editor zoom in percent (100 is the normal size).
+    pub fn zoom(&self) -> u32 {
+        self.zoom
     }
 
     // ---- view state -------------------------------------------------------------------
@@ -198,11 +258,55 @@ impl Workspace {
         }
     }
 
-    pub fn set_dark_theme(&mut self, dark: bool) {
-        if self.dark_theme != dark {
-            self.dark_theme = dark;
+    /// Choose System, Light or Dark.
+    pub fn set_theme(&mut self, theme: ThemePreference) {
+        if self.theme != theme {
+            self.theme = theme;
             self.bump();
         }
+    }
+
+    /// Record the OS theme just read. `System` (no answer) reads as Dark, agg-gui's default
+    /// palette. Bumps the version only when that changes the resolved theme.
+    pub fn set_system_theme(&mut self, os: ThemePreference) {
+        let os = match os {
+            ThemePreference::Light => ThemePreference::Light,
+            ThemePreference::Dark | ThemePreference::System => ThemePreference::Dark,
+        };
+        if self.system_theme != os {
+            let was_dark = self.is_dark();
+            self.system_theme = os;
+            if self.is_dark() != was_dark {
+                self.bump();
+            }
+        }
+    }
+
+    /// Set the editor zoom (percent), clamped to [`ZOOM_MIN`]..=[`ZOOM_MAX`]. Returns whether
+    /// it changed.
+    pub fn set_zoom(&mut self, percent: u32) -> bool {
+        let percent = percent.clamp(ZOOM_MIN, ZOOM_MAX);
+        if percent == self.zoom {
+            return false;
+        }
+        self.zoom = percent;
+        self.bump();
+        true
+    }
+
+    /// Zoom by `steps` [`ZOOM_STEP`]s (negative zooms out), landing on a multiple of the step
+    /// and clamped to the range. Returns whether it changed.
+    pub fn zoom_by(&mut self, steps: i32) -> bool {
+        let step = ZOOM_STEP as i64;
+        let current = i64::from(self.zoom);
+        let snapped = if steps > 0 {
+            (current / step) * step
+        } else {
+            current.div_euclid(step) * step + if current % step == 0 { 0 } else { step }
+        };
+        let target =
+            (snapped + i64::from(steps) * step).clamp(i64::from(ZOOM_MIN), i64::from(ZOOM_MAX));
+        self.set_zoom(target as u32)
     }
 
     /// Change how the active (Markdown) document is shown.
@@ -243,6 +347,7 @@ impl Workspace {
             }
             match self.open_file(platform, path, false) {
                 Ok(_) => {
+                    self.note_recent(platform, path);
                     if self.sidebar_root.is_none() {
                         self.sidebar_root = path.parent().map(Path::to_path_buf);
                     }
@@ -398,7 +503,8 @@ impl Workspace {
         if index >= self.documents.len() {
             return;
         }
-        self.documents.remove(index);
+        let doc = self.documents.remove(index);
+        self.note_closed(&doc);
         if index < self.active || (index == self.active && self.active >= self.documents.len()) {
             self.active = self.active.saturating_sub(1);
         }
@@ -435,6 +541,7 @@ impl Workspace {
         let mut dirty_left = Vec::new();
         for (i, doc) in std::mem::take(&mut self.documents).into_iter().enumerate() {
             if doomed(i) && !doc.is_dirty() && i != active {
+                self.note_closed(&doc);
                 continue;
             }
             if i == active {
@@ -521,6 +628,7 @@ impl Workspace {
             }
         }
         self.documents[index].save_as(platform, &path)?;
+        self.note_recent(platform, &path);
         let mut index = index;
         if let Some(other) = other {
             self.force_close(other);

@@ -22,7 +22,9 @@ not re-serialised unless the user edits it there. Closing an unsaved tab asks fi
 **No stubs, test-first fixes.** Every function is complete. Reproduce a bug in a failing test,
 fix it, keep the test. Never weaken or delete a test to make it pass.
 
-**Icons are Font Awesome 4.7** by code point (`fonts::fa`). No image icons.
+**Icons are Font Awesome 4.7** by code point (`fonts::fa`). No image icons. The one exception
+is the sidebar toggle: 4.7 has no panel icon, so it is a vector icon (a box with a left panel)
+drawn by agg-gui as a stock icon, sized and coloured like the font glyphs (Lars, 2026-12-09).
 
 ## Layout
 
@@ -111,5 +113,14 @@ Built in order; each step lands with tests.
    tabs keeps it (and the scroll position), a read-only `TextArea` that still selects and
    copies, letting an app claim Ctrl+Tab before focus traversal, a large-file buffer (measure
    10 MB and 100 MB first).
-4. Later: find in folder, multiple cursors, folding, minimap, compare two files, Markdown
+4. Viewer tabs for files that are not text, read-only so the never-rewrite pillar holds:
+   images first (PNG, JPEG, SVG; zoom to fit, pan), then 3D meshes (STL, OBJ, 3MF; an orbit
+   view, reusing a 3D view from another rust-apps crate if one fits, and failing gracefully
+   in the browser when WebGPU is missing).
+5. A source viewer other rust-apps can embed: the core opens a read-only folder from a
+   manifest, and each app's web demo gets a "View source" button. Deploy publishes the
+   sources beside the app with a generated manifest and the viewer fetches a file only when
+   it is opened, so the app's download does not grow (no hand-kept `include_str!` lists).
+   Prove it on one or two apps (Critters, HDTreeMap) before rolling it out to the rest.
+6. Later: find in folder, multiple cursors, folding, minimap, compare two files, Markdown
    outline, command palette, export Markdown to HTML/PDF.

@@ -40,6 +40,12 @@ pub const SAMPLE_FILES: &[(&str, &str)] = &[
     ("notewell-core/src/session.rs", include_str!("session.rs")),
     ("notewell-core/src/samples.rs", include_str!("samples.rs")),
     ("notewell-core/src/fonts.rs", include_str!("fonts.rs")),
+    ("notewell-core/src/search.rs", include_str!("search.rs")),
+    ("notewell-core/src/recent.rs", include_str!("recent.rs")),
+    (
+        "notewell-core/src/disk_watch.rs",
+        include_str!("disk_watch.rs"),
+    ),
     ("notewell-core/src/ui/mod.rs", include_str!("ui/mod.rs")),
     ("notewell-core/src/ui/state.rs", include_str!("ui/state.rs")),
     ("notewell-core/src/ui/kit.rs", include_str!("ui/kit.rs")),
@@ -79,6 +85,43 @@ pub const SAMPLE_FILES: &[(&str, &str)] = &[
         "notewell-core/src/ui/confirm.rs",
         include_str!("ui/confirm.rs"),
     ),
+    (
+        "notewell-core/src/ui/find_bar.rs",
+        include_str!("ui/find_bar.rs"),
+    ),
+    (
+        "notewell-core/src/ui/find_state.rs",
+        include_str!("ui/find_state.rs"),
+    ),
+    (
+        "notewell-core/src/ui/goto_line.rs",
+        include_str!("ui/goto_line.rs"),
+    ),
+    (
+        "notewell-core/src/ui/theme_menu.rs",
+        include_str!("ui/theme_menu.rs"),
+    ),
+    (
+        "notewell-core/src/ui/theme_state.rs",
+        include_str!("ui/theme_state.rs"),
+    ),
+    (
+        "notewell-core/src/ui/disk_state.rs",
+        include_str!("ui/disk_state.rs"),
+    ),
+    (
+        "notewell-core/src/ui/disk_banner.rs",
+        include_str!("ui/disk_banner.rs"),
+    ),
+    (
+        "notewell-core/src/ui/disk_sheet.rs",
+        include_str!("ui/disk_sheet.rs"),
+    ),
+    (
+        "notewell-core/src/ui/recent_menu.rs",
+        include_str!("ui/recent_menu.rs"),
+    ),
+    ("notewell-core/src/ui/zoom.rs", include_str!("ui/zoom.rs")),
     (
         "notewell-core/src/highlight/mod.rs",
         include_str!("highlight/mod.rs"),

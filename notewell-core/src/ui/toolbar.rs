@@ -1,12 +1,20 @@
-//! The toolbar row: Font Awesome icon buttons with tooltips, in three groups.
+//! The toolbar row: icon buttons with tooltips, in groups.
 //!
-//! - New, Open files, Open folder, Save, Save all;
-//! - Toggle the sidebar, word wrap (both light up while on), switch the theme (a sun on dark,
-//!   a moon on light);
+//! - Show / hide the sidebar, at the far left as in VS Code: a plain button (never lit, the
+//!   sidebar itself shows whether it is open) whose tooltip says what a click does. Its icon is
+//!   agg-gui's stock "panel left" vector icon (`agg_gui::paint_panel_left_icon`), the one icon
+//!   that is not a Font Awesome glyph: 4.7 has no panel icon. It is drawn in the button's text
+//!   colour, in a box the size of the glyphs beside it ([`SIDEBAR_ICON`]);
+//! - New, Open files (a right-click or long press opens the Recent menu instead,
+//!   `recent_menu.rs`), Open folder, Save, Save all;
+//! - Find (opens the find bar);
+//! - word wrap (lights up while on), and the theme button (a moon while dark, a sun while
+//!   light) whose menu picks System / Light / Dark (`theme_menu.rs`);
 //! - for a Markdown tab only, a segmented Rendered / Source / Split switch on the right.
 //!
-//! The row is a `Rebuilder` keyed on what changes its contents (the theme, and whether the
-//! active tab is Markdown and in which view); the toggles' lit state is read live.
+//! The row is a `Rebuilder` keyed on what changes its contents (the resolved theme, whether the
+//! sidebar is shown, and whether the active tab is Markdown and in which view); the word-wrap
+//! toggle's lit state is read live.
 
 use std::cell::Cell;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -14,16 +22,28 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use agg_gui::{
-    Button, FlexRow, HAnchor, Insets, Rebuilder, SegmentedControl, Separator, Size, VAnchor, Widget,
+    paint_panel_left_icon, Button, FlexRow, HAnchor, Insets, Rebuilder, Rect, SegmentedControl,
+    Separator, Size, VAnchor, Widget,
 };
 
 use super::kit::chrome_bg;
+use super::recent_menu::OpenMenuButton;
 use super::state::AppState;
+use super::theme_menu::ThemeMenuButton;
 use crate::document::MarkdownView;
 use crate::fonts::fa;
 
 /// Height of the toolbar row.
 pub const TOOLBAR_HEIGHT: f64 = 36.0;
+/// Size of the icon buttons' glyphs.
+const ICON_FONT_SIZE: f64 = 15.0;
+/// The room each side of a group separator: 4 px, so that at the narrowest window (700 px)
+/// the whole row, Markdown view switch included, fits inside the window.
+const SEPARATOR_SIDE: f64 = 4.0;
+/// The sidebar icon's box: about the extent of a Font Awesome glyph at [`ICON_FONT_SIZE`]
+/// (the 4.7 glyphs are 13 to 15 px across and 12 to 15 px tall there), a little wider than tall
+/// like a window.
+pub const SIDEBAR_ICON: Size = Size::new(14.0, 12.0);
 
 /// The toolbar (see the module header).
 pub fn build_toolbar(state: &AppState) -> Box<dyn Widget> {
@@ -40,7 +60,8 @@ pub fn build_toolbar(state: &AppState) -> Box<dyn Widget> {
 fn toolbar_key(state: &AppState) -> u64 {
     let ws = state.workspace().borrow();
     let mut h = DefaultHasher::new();
-    ws.dark_theme().hash(&mut h);
+    ws.is_dark().hash(&mut h);
+    ws.sidebar_visible().hash(&mut h);
     ws.active_document()
         .filter(|d| d.language().is_markdown())
         .map(|d| d.markdown_view)
@@ -56,13 +77,13 @@ const VIEWS: [MarkdownView; 3] = [
 ];
 
 fn build_row(state: &AppState) -> Box<dyn Widget> {
-    let (dark, markdown_view) = {
+    let (dark, sidebar_visible, markdown_view) = {
         let ws = state.workspace().borrow();
         let view = ws
             .active_document()
             .filter(|d| d.language().is_markdown())
             .map(|d| d.markdown_view);
-        (ws.dark_theme(), view)
+        (ws.is_dark(), ws.sidebar_visible(), view)
     };
     let cmd = agg_gui::platform::primary_modifier_label();
     let mut row = FlexRow::new()
@@ -73,14 +94,19 @@ fn build_row(state: &AppState) -> Box<dyn Widget> {
         .with_min_size(Size::new(0.0, TOOLBAR_HEIGHT))
         .with_max_size(Size::new(f64::MAX, TOOLBAR_HEIGHT));
     let mut add = |widget: Box<dyn Widget>| row.push(widget, 0.0);
+    add(sidebar_button(state, sidebar_visible, cmd));
     add(button(state, fa::FILE_O, format!("New ({cmd}+N)"), |s| {
         s.new_tab()
     }));
-    add(button(
+    let open = toggle(
         state,
         fa::FOLDER_OPEN,
-        format!("Open files ({cmd}+O)"),
+        format!("Open files ({cmd}+O); right-click for recent files"),
         |s| s.open_files_dialog(),
+    )
+    .with_active_fn(|| false);
+    add(Box::new(
+        OpenMenuButton::new(state, open).with_name("open-button"),
     ));
     add(button(
         state,
@@ -101,14 +127,10 @@ fn build_row(state: &AppState) -> Box<dyn Widget> {
         |s| s.save_all(),
     ));
     add(separator());
-    let sidebar = toggle(state, fa::COLUMNS, format!("Sidebar ({cmd}+B)"), |s| {
-        s.toggle_sidebar()
-    })
-    .with_active_fn({
-        let s = state.clone();
-        move || s.workspace().borrow().sidebar_visible()
-    });
-    add(Box::new(sidebar));
+    add(button(state, fa::SEARCH, format!("Find ({cmd}+F)"), |s| {
+        s.open_find(false)
+    }));
+    add(separator());
     let wrap = toggle(state, fa::LEVEL_DOWN, "Word wrap".to_owned(), |s| {
         s.toggle_word_wrap()
     })
@@ -117,14 +139,12 @@ fn build_row(state: &AppState) -> Box<dyn Widget> {
         move || s.workspace().borrow().word_wrap()
     });
     add(Box::new(wrap));
-    let (theme_icon, theme_tip) = if dark {
-        (fa::SUN_O, "Light theme")
-    } else {
-        (fa::MOON_O, "Dark theme")
-    };
-    add(button(state, theme_icon, theme_tip.to_owned(), |s| {
-        s.toggle_theme()
-    }));
+    let theme_icon = if dark { fa::MOON_O } else { fa::SUN_O };
+    let theme_button =
+        toggle(state, theme_icon, "Theme".to_owned(), |_| {}).with_active_fn(|| false);
+    add(Box::new(
+        ThemeMenuButton::new(state, theme_button).with_name("theme-button"),
+    ));
     // An empty row as the flexible filler: it has no height of its own (a `Spacer` would
     // take the whole height the column offers).
     row.push(Box::new(FlexRow::new()), 1.0);
@@ -140,6 +160,7 @@ fn build_row(state: &AppState) -> Box<dyn Widget> {
         )
         .with_compact()
         .with_v_anchor(VAnchor::CENTER)
+        .with_name("markdown-view")
         .on_change(move |i| {
             if let Some(view) = VIEWS.get(i) {
                 s.set_markdown_view(*view);
@@ -147,7 +168,7 @@ fn build_row(state: &AppState) -> Box<dyn Widget> {
         });
         row.push(Box::new(control), 0.0);
     }
-    Box::new(row)
+    Box::new(row.with_name("toolbar"))
 }
 
 /// A flat icon button that runs `action`.
@@ -159,7 +180,7 @@ fn toggle(
 ) -> Button {
     let s = state.clone();
     Button::new(icon.to_string(), Arc::clone(&state.fonts().ui))
-        .with_font_size(15.0)
+        .with_font_size(ICON_FONT_SIZE)
         .with_ghost()
         .with_focus_on_click(false)
         .with_min_size(Size::new(30.0, 28.0))
@@ -177,10 +198,45 @@ fn button(
     Box::new(toggle(state, icon, tooltip, action).with_active_fn(|| false))
 }
 
+/// The show / hide sidebar button (see the module header): a plain icon button like the
+/// others, with the stock "panel left" icon centred on it in the button's text colour.
+fn sidebar_button(state: &AppState, visible: bool, cmd: &str) -> Box<dyn Widget> {
+    let tooltip = if visible {
+        format!("Hide sidebar ({cmd}+B)")
+    } else {
+        format!("Show sidebar ({cmd}+B)")
+    };
+    let s = state.clone();
+    Box::new(
+        Button::new("", Arc::clone(&state.fonts().ui))
+            .with_font_size(ICON_FONT_SIZE)
+            .with_ghost()
+            .with_focus_on_click(false)
+            .with_min_size(Size::new(30.0, 28.0))
+            .with_icon_painter(|ctx, size, color| {
+                paint_panel_left_icon(ctx, sidebar_icon_rect(size), color)
+            })
+            .with_tooltip(tooltip)
+            .with_active_fn(|| false)
+            .on_click(move || s.toggle_sidebar())
+            .with_name("sidebar-toggle"),
+    )
+}
+
+/// Where the sidebar icon sits in a button of `size`: [`SIDEBAR_ICON`], centred.
+pub fn sidebar_icon_rect(size: Size) -> Rect {
+    Rect::new(
+        (size.width - SIDEBAR_ICON.width) / 2.0,
+        (size.height - SIDEBAR_ICON.height) / 2.0,
+        SIDEBAR_ICON.width,
+        SIDEBAR_ICON.height,
+    )
+}
+
 fn separator() -> Box<dyn Widget> {
     Box::new(
         Separator::vertical()
-            .with_margin(Insets::from_sides(6.0, 6.0, 4.0, 4.0))
+            .with_margin(Insets::from_sides(SEPARATOR_SIDE, SEPARATOR_SIDE, 4.0, 4.0))
             .with_max_size(Size::new(f64::MAX, TOOLBAR_HEIGHT - 14.0)),
     )
 }

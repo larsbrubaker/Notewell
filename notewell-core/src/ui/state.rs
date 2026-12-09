@@ -9,6 +9,12 @@
 //! the Right" close the clean tabs straight away and queue the dirty ones. Tabs are queued by
 //! [`DocId`], not index, because indices shift as tabs close.
 //!
+//! Find / Replace and Go to line keep their state in [`FindCells`] (one per app, so it
+//! survives tab switches); their actions are in `find_state.rs`. The theme (System / Light /
+//! Dark, and following the OS) is in `theme_state.rs`; following the files on disk and the
+//! questions it asks in `disk_state.rs`; the recent files in `recent_menu.rs`; the zoom in
+//! `zoom.rs`.
+//!
 //! Borrow rule: a method borrows the workspace only for its own statements and never across a
 //! call into another `AppState` method, so a widget painting the next frame always can.
 
@@ -17,8 +23,12 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use agg_gui::{SplitterRatio, Visuals};
+use agg_gui::focus::FocusId;
+use agg_gui::SplitterRatio;
 
+use super::disk_state::{is_changed_on_disk, DiskCells};
+use super::find_state::FindCells;
+use super::theme_state::{os_theme_detector, ThemeCells, ThemeDetector};
 use crate::document::{Document, MarkdownView};
 use crate::encoding::LineEnding;
 use crate::fonts::Fonts;
@@ -43,6 +53,8 @@ struct UiCells {
     sidebar_ratio: SplitterRatio,
     split_ratio: SplitterRatio,
     window_title: RefCell<Option<String>>,
+    /// A focus request to make after the whole tree has laid out (see [`AppState::focus_later`]).
+    pending_focus: Cell<Option<FocusId>>,
 }
 
 /// Everything the widget tree reads and drives. Cheap to clone (shared handles).
@@ -52,16 +64,29 @@ pub struct AppState {
     platform: Rc<dyn Platform>,
     fonts: Fonts,
     ui: Rc<UiCells>,
+    find: Rc<FindCells>,
+    theme: Rc<ThemeCells>,
+    disk: Rc<DiskCells>,
 }
 
 impl AppState {
-    /// State over `workspace` (restored or fresh) and `platform`. Installs the workspace's
-    /// theme into agg-gui's visuals, and shows the workspace's notices (what a session restore
-    /// had to tell the user) as the first status message.
-    pub fn new(mut workspace: Workspace, platform: Rc<dyn Platform>, fonts: Fonts) -> AppState {
-        apply_theme(workspace.dark_theme());
+    /// State over `workspace` (restored or fresh) and `platform`. Reads the OS theme, installs
+    /// the workspace's resolved theme into agg-gui's visuals, and shows the workspace's notices
+    /// (what a session restore had to tell the user) as the first status message.
+    pub fn new(workspace: Workspace, platform: Rc<dyn Platform>, fonts: Fonts) -> AppState {
+        AppState::with_theme_detector(workspace, platform, fonts, os_theme_detector())
+    }
+
+    /// [`AppState::new`] with `detect` asked for the OS theme instead of the OS (tests pin
+    /// the answer so they do not depend on the host's theme).
+    pub fn with_theme_detector(
+        mut workspace: Workspace,
+        platform: Rc<dyn Platform>,
+        fonts: Fonts,
+        detect: ThemeDetector,
+    ) -> AppState {
         let notices = workspace.take_notices().join("; ");
-        AppState {
+        let state = AppState {
             workspace: Rc::new(RefCell::new(workspace)),
             platform,
             fonts,
@@ -73,8 +98,15 @@ impl AppState {
                 sidebar_ratio: SplitterRatio::new(0.2),
                 split_ratio: SplitterRatio::new(0.5),
                 window_title: RefCell::new(None),
+                pending_focus: Cell::new(None),
             }),
-        }
+            find: Rc::new(FindCells::default()),
+            theme: Rc::new(ThemeCells::new(detect)),
+            disk: Rc::new(DiskCells::default()),
+        };
+        state.read_system_theme();
+        state.install_theme();
+        state
     }
 
     // ---- reading ----------------------------------------------------------------------
@@ -134,6 +166,34 @@ impl AppState {
         ws.document(index).map(|d| d.name().to_owned())
     }
 
+    /// The theme detector and its poll clock.
+    pub(super) fn theme_cells(&self) -> &ThemeCells {
+        &self.theme
+    }
+
+    /// The disk poll clock and the disk question sheet.
+    pub(super) fn disk_cells(&self) -> &DiskCells {
+        &self.disk
+    }
+
+    /// The find bar's and the Go to line sheet's state.
+    pub(super) fn find_cells(&self) -> &FindCells {
+        &self.find
+    }
+
+    /// Give the widget with `id` the keyboard once the whole tree has laid out this frame, so
+    /// the request wins over one a rebuilt editor makes while it builds (the root's last
+    /// child, `ui::LateFocus`, makes it).
+    pub fn focus_later(&self, id: FocusId) {
+        self.ui.pending_focus.set(Some(id));
+        changed();
+    }
+
+    /// Take the request [`focus_later`](Self::focus_later) left.
+    pub fn take_pending_focus(&self) -> Option<FocusId> {
+        self.ui.pending_focus.take()
+    }
+
     /// The session as JSON.
     pub fn session_json(&self) -> String {
         self.workspace.borrow().to_session_json()
@@ -148,9 +208,13 @@ impl AppState {
     // ---- per frame --------------------------------------------------------------------
 
     /// Once per frame (the tree calls it from layout; the native shell also from `on_frame`):
-    /// keep an edited preview tab, push a changed window title to the platform, and drop a
-    /// close queue whose sheet was dismissed some other way.
+    /// keep an edited preview tab, push a changed window title to the platform, drop a close
+    /// queue whose sheet was dismissed some other way, follow the OS theme while on System
+    /// ([`AppState::poll_system_theme`]) and look at the files under the open tabs
+    /// ([`AppState::poll_disk`]), each at most every couple of seconds.
     pub fn sync_frame(&self) {
+        self.poll_system_theme();
+        self.poll_disk();
         let title = {
             let mut ws = self.workspace.borrow_mut();
             ws.pin_edited_previews();
@@ -162,7 +226,10 @@ impl AppState {
             *last = Some(title);
         }
         drop(last);
-        if !self.ui.confirm_visible.get() && !self.ui.pending_close.borrow().is_empty() {
+        if !self.ui.confirm_visible.get()
+            && !self.disk_sheet_holds_close_queue()
+            && !self.ui.pending_close.borrow().is_empty()
+        {
             self.ui.pending_close.borrow_mut().clear();
         }
     }
@@ -224,7 +291,8 @@ impl AppState {
 
     // ---- saving -----------------------------------------------------------------------
 
-    /// Save the active tab (untitled ones ask for a name).
+    /// Save the active tab (untitled ones ask for a name). Over a change on disk the user has
+    /// not answered, ask whether to overwrite first.
     pub fn save_active(&self) {
         let result = self.workspace.borrow_mut().save_active(&*self.platform);
         self.report_save(result);
@@ -236,16 +304,27 @@ impl AppState {
         self.report_save(result);
     }
 
-    /// Save every dirty tab.
+    /// Save every dirty tab; each one whose file changed on disk is then asked about in turn
+    /// (`disk_state.rs`), so none is left unsaved without the user's answer.
     pub fn save_all(&self) {
         let failures = self.workspace.borrow_mut().save_all(&*self.platform);
-        match failures.first() {
+        let changed_on_disk: VecDeque<DocId> = {
+            let ws = self.workspace.borrow();
+            failures
+                .iter()
+                .filter(|(_, e)| is_changed_on_disk(e))
+                .filter_map(|(index, _)| ws.document(*index).map(doc_id))
+                .collect()
+        };
+        match failures.iter().find(|(_, e)| !is_changed_on_disk(e)) {
             Some((index, err)) => {
                 let name = self.name_at(*index);
                 self.set_message(format!("{name}: {err}"));
             }
-            None => self.set_message("Saved all"),
+            None if changed_on_disk.is_empty() => self.set_message("Saved all"),
+            None => {}
         }
+        self.ask_save_all_overwrites(changed_on_disk);
     }
 
     fn report_save(&self, result: Result<SaveOutcome, crate::document::SaveError>) {
@@ -260,6 +339,12 @@ impl AppState {
                 self.set_message(format!("Saved {name}"));
             }
             Ok(SaveOutcome::Cancelled) => changed(),
+            Err(err) if is_changed_on_disk(&err) => {
+                let active = self.workspace.borrow().active_index();
+                if let Some(index) = active {
+                    self.ask_overwrite_at(index);
+                }
+            }
             Err(err) => self.set_message(err.to_string()),
         }
     }
@@ -371,7 +456,7 @@ impl AppState {
     }
 
     /// Close queued tabs until one needs asking (then show the sheet) or the queue is empty.
-    fn run_close_queue(&self) {
+    pub(super) fn run_close_queue(&self) {
         loop {
             let front = self.ui.pending_close.borrow().front().copied();
             let Some(id) = front else {
@@ -421,6 +506,11 @@ impl AppState {
         match result {
             Ok(SaveOutcome::Saved) => self.run_close_queue(),
             Ok(SaveOutcome::Cancelled) => self.confirm_cancel(),
+            Err(err) if is_changed_on_disk(&err) => {
+                // The disk sheet asks instead; its answer goes on with the queue or stops it.
+                self.ui.confirm_visible.set(false);
+                self.ask_overwrite_for_close(index);
+            }
             Err(err) => {
                 self.confirm_cancel();
                 self.set_message(err.to_string());
@@ -462,18 +552,6 @@ impl AppState {
         changed();
     }
 
-    /// Flip between the dark and light themes.
-    pub fn toggle_theme(&self) {
-        let dark = {
-            let mut ws = self.workspace.borrow_mut();
-            let dark = !ws.dark_theme();
-            ws.set_dark_theme(dark);
-            dark
-        };
-        apply_theme(dark);
-        changed();
-    }
-
     pub fn set_markdown_view(&self, view: MarkdownView) {
         self.workspace.borrow_mut().set_markdown_view(view);
         changed();
@@ -495,22 +573,13 @@ impl AppState {
     }
 }
 
-/// Install the dark or light visuals.
-pub fn apply_theme(dark: bool) {
-    agg_gui::set_visuals(if dark {
-        Visuals::dark()
-    } else {
-        Visuals::light()
-    });
-}
-
 /// Ask for a new frame after a change made outside a widget's own event handling.
-fn changed() {
+pub(super) fn changed() {
     agg_gui::animation::request_draw();
 }
 
 /// The index of the open document with identity `id`.
-fn index_of(ws: &Workspace, id: DocId) -> Option<usize> {
+pub(super) fn index_of(ws: &Workspace, id: DocId) -> Option<usize> {
     ws.documents().iter().position(|d| doc_id(d) == id)
 }
 

@@ -10,8 +10,14 @@
 //! - Markdown, Split: the source editor and a read-only `MarkdownView` side by side; the
 //!   preview is rebuilt whenever the buffer's content epoch moves.
 //!
+//! The text is drawn at the workspace's zoom (`zoom.rs`): [`CODE_FONT_SIZE`] times the zoom
+//! for the code editor and its gutter, the preview's size likewise, the rendered view scaled
+//! as a whole. The area sits in a [`ZoomWheel`], which turns Ctrl+wheel into zoom steps.
+//!
 //! The rebuild key ([`editor_key`]) is what the area shows: the active document's identity,
-//! its language, view and read-only state, word wrap and the theme. It deliberately is not
+//! its language, view and read-only state, word wrap, the theme and the zoom (and, for the
+//! rendered Markdown view, which copies the text, the document's count of writes made outside
+//! that view: reloads, replacements). It deliberately is not
 //! `Workspace::version`: saving or pinning a preview tab bumps the version without changing
 //! the editor, and rebuilding then would drop the caret, the focus and the scroll position
 //! while the user types.
@@ -31,12 +37,13 @@ use super::gutter::LineGutter;
 use super::kit::{editor_bg, fill_rect, text_centered};
 use super::rendered::RenderedMarkdown;
 use super::state::{doc_id, AppState, DocId};
+use super::zoom::ZoomWheel;
 use crate::document::MarkdownView;
 use crate::fonts::fa;
 use crate::highlight::highlighter_for;
 use crate::language::Language;
 
-/// The code editor's font size.
+/// The code editor's font size at 100% zoom.
 pub const CODE_FONT_SIZE: f64 = 14.0;
 /// The code editor's inner padding (the gutter matches it).
 pub const CODE_PADDING: f64 = 8.0;
@@ -52,19 +59,25 @@ struct Shown {
     view: MarkdownView,
     read_only: Option<String>,
     wrap: bool,
+    /// The zoom factor (1.0 at 100%).
+    zoom: f64,
+    /// The document's outside-edit count as `text` was read.
+    outside_edits: u64,
 }
+
+/// The split view's preview font size at 100% zoom (`MarkdownView`'s default).
+const PREVIEW_FONT_SIZE: f64 = 14.0;
 
 /// The editor area (see the module header).
 pub fn build_editor_area(state: &AppState) -> Box<dyn Widget> {
     let (key_state, build_state) = (state.clone(), state.clone());
-    Box::new(
-        Rebuilder::new(
-            move || editor_key(&key_state),
-            move || build_editor(&build_state),
-        )
-        .with_h_anchor(HAnchor::STRETCH)
-        .with_v_anchor(VAnchor::STRETCH),
+    let area = Rebuilder::new(
+        move || editor_key(&key_state),
+        move || build_editor(&build_state),
     )
+    .with_h_anchor(HAnchor::STRETCH)
+    .with_v_anchor(VAnchor::STRETCH);
+    Box::new(ZoomWheel::new(state, Box::new(area)).with_name("editor-area"))
 }
 
 /// The rebuild key of the editor area (see the module header).
@@ -72,13 +85,17 @@ pub fn editor_key(state: &AppState) -> u64 {
     let ws = state.workspace().borrow();
     let mut h = DefaultHasher::new();
     ws.word_wrap().hash(&mut h);
-    ws.dark_theme().hash(&mut h);
+    ws.is_dark().hash(&mut h);
+    ws.zoom().hash(&mut h);
     if let Some(doc) = ws.active_document() {
         doc_id(doc).hash(&mut h);
         doc.language().hash(&mut h);
         doc.is_read_only().hash(&mut h);
         if doc.language().is_markdown() {
             doc.markdown_view.hash(&mut h);
+            if doc.markdown_view == MarkdownView::Rendered {
+                doc.outside_edit_count().hash(&mut h);
+            }
         }
     }
     h.finish()
@@ -101,6 +118,8 @@ fn build_editor(state: &AppState) -> Box<dyn Widget> {
                 .is_read_only()
                 .then(|| doc.read_only_reason().unwrap_or("read-only").to_owned()),
             wrap: ws.word_wrap(),
+            zoom: f64::from(ws.zoom()) / 100.0,
+            outside_edits: doc.outside_edit_count(),
         })
     };
     let Some(shown) = shown else {
@@ -113,18 +132,19 @@ fn build_editor(state: &AppState) -> Box<dyn Widget> {
         MarkdownView::Source => code_editor(state, &shown),
         MarkdownView::Rendered => {
             let visuals = agg_gui::current_visuals();
-            Box::new(RenderedMarkdown::new(
-                state,
-                shown.id,
-                &shown.text,
-                &visuals,
-            ))
+            Box::new(
+                RenderedMarkdown::new(state, shown.id, &shown.text, shown.outside_edits, &visuals)
+                    .with_zoom(shown.zoom),
+            )
         }
         MarkdownView::Split => Box::new(
-            Splitter::new(code_editor(state, &shown), live_preview(state, &shown.edit))
-                .with_ratio_handle(state.split_ratio())
-                .with_h_anchor(HAnchor::STRETCH)
-                .with_v_anchor(VAnchor::STRETCH),
+            Splitter::new(
+                code_editor(state, &shown),
+                live_preview(state, &shown.edit, shown.zoom),
+            )
+            .with_ratio_handle(state.split_ratio())
+            .with_h_anchor(HAnchor::STRETCH)
+            .with_v_anchor(VAnchor::STRETCH),
         ),
     }
 }
@@ -134,8 +154,9 @@ fn code_editor(state: &AppState, shown: &Shown) -> Box<dyn Widget> {
     let fonts = state.fonts();
     let watch = Rc::new(RefCell::new(TextAreaScrollInfo::default()));
     let enabled = shown.read_only.is_none();
+    let font_size = CODE_FONT_SIZE * shown.zoom;
     let area = TextArea::new(Arc::clone(&fonts.mono))
-        .with_font_size(CODE_FONT_SIZE)
+        .with_font_size(font_size)
         .with_padding(CODE_PADDING)
         .with_edit_state(Rc::clone(&shown.edit))
         .with_scroll_watch(Rc::clone(&watch))
@@ -150,7 +171,7 @@ fn code_editor(state: &AppState, shown: &Shown) -> Box<dyn Widget> {
     let gutter = LineGutter::new(
         Rc::clone(&shown.edit),
         Arc::clone(&fonts.mono),
-        CODE_FONT_SIZE,
+        font_size,
         CODE_PADDING,
         watch,
     );
@@ -180,7 +201,7 @@ fn code_editor(state: &AppState, shown: &Shown) -> Box<dyn Widget> {
 
 /// The split view's preview: a `MarkdownView` rebuilt when the buffer's epoch moves, in a
 /// scroll view that keeps its offset across those rebuilds.
-fn live_preview(state: &AppState, edit: &Rc<RefCell<TextEditState>>) -> Box<dyn Widget> {
+fn live_preview(state: &AppState, edit: &Rc<RefCell<TextEditState>>, zoom: f64) -> Box<dyn Widget> {
     let (epoch_edit, text_edit) = (Rc::clone(edit), Rc::clone(edit));
     let fonts = state.fonts().clone();
     let preview = Rebuilder::new(
@@ -190,6 +211,7 @@ fn live_preview(state: &AppState, edit: &Rc<RefCell<TextEditState>>) -> Box<dyn 
             Box::new(
                 MarkdownPreview::new(text, Arc::clone(&fonts.ui))
                     .with_code_font(Arc::clone(&fonts.mono))
+                    .with_font_size(PREVIEW_FONT_SIZE * zoom)
                     .with_padding(16.0)
                     .with_h_anchor(HAnchor::STRETCH),
             )

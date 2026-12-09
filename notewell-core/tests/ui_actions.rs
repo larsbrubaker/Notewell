@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use agg_gui::{
     find_widget_by_type, find_widget_screen_rect, App, Framebuffer, GfxCtx, Key, Modifiers,
-    MouseButton, Size, Widget,
+    MouseButton, Size, ThemePreference, Widget,
 };
 use notewell_core::samples::{demo_path, demo_platform, DEMO_ROOT};
 use notewell_core::ui::doc_tabs::DocTabs;
@@ -19,7 +19,13 @@ use notewell_core::{
 
 fn state_over(platform: &Rc<MemoryPlatform>, workspace: Workspace) -> AppState {
     let fonts = install_theme_and_fonts(1.0).expect("bundled fonts load");
-    AppState::new(workspace, Rc::clone(platform) as Rc<dyn Platform>, fonts)
+    // The OS reads as Dark, so nothing depends on the host's theme.
+    AppState::with_theme_detector(
+        workspace,
+        Rc::clone(platform) as Rc<dyn Platform>,
+        fonts,
+        Rc::new(|| ThemePreference::Dark),
+    )
 }
 
 fn demo_state() -> (AppState, Rc<MemoryPlatform>) {

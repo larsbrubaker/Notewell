@@ -13,7 +13,10 @@
 //! - [`platform`] — the seam to the shells, and the in-memory implementation.
 //! - [`document`] — one open document: its buffer, dirtiness, and safe saving.
 //! - [`workspace`] — the tabs, the active tab, the sidebar root and the view toggles.
+//! - [`recent`] — the recently opened files and recently closed tabs.
+//! - [`disk_watch`] — noticing a file changed or deleted under an open tab.
 //! - [`session`] — the workspace to JSON and back between runs.
+//! - [`search`] — find and replace over a text (case, whole word, regex), no widgets.
 //! - [`samples`] — the web demo's sample folder (Notewell's own sources).
 //! - [`fonts`] — the UI and code faces, Font Awesome code points.
 //! - [`ui`] — the widget tree: toolbar, tabs, sidebar, editor, status bar, and `AppState`,
@@ -25,6 +28,7 @@
 //! edits is written back exactly as it was read; files stay under 800 lines
 //! (`tests/file_line_count.rs`).
 
+pub mod disk_watch;
 pub mod document;
 pub mod encoding;
 pub mod fingerprint;
@@ -32,15 +36,19 @@ pub mod fonts;
 pub mod highlight;
 pub mod language;
 pub mod platform;
+pub mod recent;
 pub mod samples;
+pub mod search;
 pub mod session;
 pub mod ui;
 pub mod workspace;
 
-pub use document::{Document, MarkdownView, SaveError};
+pub use disk_watch::DiskReport;
+pub use document::{DiskState, Document, MarkdownView, SaveError};
 pub use encoding::{LineEnding, TextEncoding};
 pub use fonts::{install_theme_and_fonts, Fonts};
 pub use language::Language;
-pub use platform::{DirEntry, MemoryPlatform, Platform};
+pub use platform::{DirEntry, FileStamp, MemoryPlatform, Platform};
+pub use search::{SearchError, SearchOptions};
 pub use ui::{build_app, AppState};
 pub use workspace::{CloseOutcome, SaveOutcome, Workspace};

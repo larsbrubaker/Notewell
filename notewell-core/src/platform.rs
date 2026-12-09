@@ -5,8 +5,14 @@
 //! file in the user's config folder; `notewell-web` and the tests use [`MemoryPlatform`], an
 //! in-memory file tree with scripted dialog answers (the web demo seeds it with Notewell's own
 //! sources, see `samples.rs`).
+//!
+//! [`Platform::file_stamp`] is how the core notices a file changing under an open tab
+//! (`disk_watch.rs`): a cheap length-and-modified-time look, confirmed by reading the file
+//! and comparing [`Fingerprint`](crate::fingerprint::Fingerprint)s before anything is done
+//! about it, because a modified time alone can change without the bytes changing (a touch, a
+//! checkout) and can stay put while they do (coarse clocks).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -20,6 +26,18 @@ pub struct DirEntry {
     pub is_dir: bool,
 }
 
+/// What a quick look at a file says about it: its length and a modification mark. Two stamps
+/// of the same file compare equal while nothing has written to it; a different stamp is only a
+/// hint that it changed (the watcher confirms by reading).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FileStamp {
+    /// The file's length in bytes.
+    pub len: u64,
+    /// An opaque modification mark, only ever compared for equality: the modified time in
+    /// nanoseconds since the Unix epoch natively, a write counter in [`MemoryPlatform`].
+    pub modified: u128,
+}
+
 /// Services the shells supply. Methods take `&self`; implementations use interior mutability
 /// where they need to change state.
 pub trait Platform {
@@ -31,6 +49,9 @@ pub trait Platform {
     /// held before (a failed save never leaves a half-written file). The native shell meets it
     /// by writing a temporary file beside the target and renaming it over the target.
     fn write_file(&self, path: &Path, bytes: &[u8]) -> io::Result<()>;
+    /// The stamp of the file at `path` (see [`FileStamp`]); `None` when there is no file there
+    /// (or it is a folder, or it cannot be looked at).
+    fn file_stamp(&self, path: &Path) -> Option<FileStamp>;
     /// The entries of the folder at `path`, sorted with [`sort_entries`]. Errors when `path` is
     /// not a folder (which is how the core tells folders from files).
     fn list_dir(&self, path: &Path) -> io::Result<Vec<DirEntry>>;
@@ -123,6 +144,11 @@ pub fn sort_entries(entries: &mut [DirEntry]) {
 /// Folders exist implicitly above every file, and explicitly when added with
 /// [`MemoryPlatform::insert_dir`] (for empty folders). Writing a file requires its folder to
 /// exist, as on a real disk.
+///
+/// Every write (through [`Platform::write_file`] or [`insert_file`](Self::insert_file)) gives
+/// the file a new [`FileStamp`] mark, as a real write moves the modified time. Tests play
+/// another program with [`change_externally`](Self::change_externally),
+/// [`touch`](Self::touch) and [`remove_file`](Self::remove_file).
 #[derive(Debug, Default)]
 pub struct MemoryPlatform {
     files: RefCell<BTreeMap<String, Vec<u8>>>,
@@ -134,6 +160,12 @@ pub struct MemoryPlatform {
     session: RefCell<Option<String>>,
     title: RefCell<String>,
     read_failures: RefCell<BTreeMap<String, io::ErrorKind>>,
+    /// Each file's modification mark (see [`FileStamp::modified`]).
+    marks: RefCell<BTreeMap<String, u128>>,
+    /// The last mark handed out.
+    last_mark: Cell<u128>,
+    /// How many times [`Platform::canonical_path`] was called (tests count the work).
+    canonical_calls: Cell<usize>,
 }
 
 impl MemoryPlatform {
@@ -148,11 +180,35 @@ impl MemoryPlatform {
         self
     }
 
-    /// Add or replace a file (its folders spring into existence).
+    /// Add or replace a file (its folders spring into existence). It gets a new stamp.
     pub fn insert_file(&self, path: impl AsRef<Path>, bytes: impl Into<Vec<u8>>) {
-        self.files
-            .borrow_mut()
-            .insert(memory_key(path.as_ref()), bytes.into());
+        let key = memory_key(path.as_ref());
+        self.mark(&key);
+        self.files.borrow_mut().insert(key, bytes.into());
+    }
+
+    /// Another program writes `bytes` to the file at `path` (an alias of
+    /// [`insert_file`](Self::insert_file) that says what the test means).
+    pub fn change_externally(&self, path: impl AsRef<Path>, bytes: impl Into<Vec<u8>>) {
+        self.insert_file(path, bytes);
+    }
+
+    /// Another program touches the file at `path`: a new modification mark, the same bytes.
+    /// Returns whether the file exists.
+    pub fn touch(&self, path: impl AsRef<Path>) -> bool {
+        let key = memory_key(path.as_ref());
+        if !self.files.borrow().contains_key(&key) {
+            return false;
+        }
+        self.mark(&key);
+        true
+    }
+
+    /// Give the file under `key` the next modification mark.
+    fn mark(&self, key: &str) {
+        let next = self.last_mark.get() + 1;
+        self.last_mark.set(next);
+        self.marks.borrow_mut().insert(key.to_owned(), next);
     }
 
     /// Add a folder (needed only for empty ones).
@@ -162,10 +218,9 @@ impl MemoryPlatform {
 
     /// Delete a file; returns whether it existed.
     pub fn remove_file(&self, path: impl AsRef<Path>) -> bool {
-        self.files
-            .borrow_mut()
-            .remove(&memory_key(path.as_ref()))
-            .is_some()
+        let key = memory_key(path.as_ref());
+        self.marks.borrow_mut().remove(&key);
+        self.files.borrow_mut().remove(&key).is_some()
     }
 
     /// The bytes of a file, if it exists.
@@ -234,6 +289,11 @@ impl MemoryPlatform {
             .remove(&memory_key(path.as_ref()));
     }
 
+    /// How many times [`Platform::canonical_path`] has been called so far.
+    pub fn canonical_path_calls(&self) -> usize {
+        self.canonical_calls.get()
+    }
+
     /// The last title passed to [`Platform::set_window_title`].
     pub fn window_title(&self) -> String {
         self.title.borrow().clone()
@@ -264,8 +324,16 @@ impl Platform for MemoryPlatform {
                 format!("{key} is a folder"),
             ));
         }
+        self.mark(&key);
         self.files.borrow_mut().insert(key, bytes.to_vec());
         Ok(())
+    }
+
+    fn file_stamp(&self, path: &Path) -> Option<FileStamp> {
+        let key = memory_key(path);
+        let len = self.files.borrow().get(&key)?.len() as u64;
+        let modified = self.marks.borrow().get(&key).copied().unwrap_or(0);
+        Some(FileStamp { len, modified })
     }
 
     fn list_dir(&self, path: &Path) -> io::Result<Vec<DirEntry>> {
@@ -338,6 +406,7 @@ impl Platform for MemoryPlatform {
 
     /// The tree key (either separator, `.` and `..` resolved), as a path.
     fn canonical_path(&self, path: &Path) -> PathBuf {
+        self.canonical_calls.set(self.canonical_calls.get() + 1);
         PathBuf::from(memory_key(path))
     }
 }
@@ -422,6 +491,27 @@ mod tests {
             p.canonical_path(Path::new("/r/sub/../a.txt")),
             Path::new("/r/a.txt")
         );
+    }
+
+    #[test]
+    fn every_write_changes_the_stamp() {
+        let p = MemoryPlatform::new().with_file("/s/a.txt", "x");
+        let first = p.file_stamp(Path::new("/s/a.txt")).expect("exists");
+        assert_eq!(first.len, 1);
+        assert_eq!(p.file_stamp(Path::new("/s/./a.txt")), Some(first));
+        p.write_file(Path::new("/s/a.txt"), b"x").expect("write");
+        let second = p.file_stamp(Path::new("/s/a.txt")).expect("exists");
+        assert_ne!(
+            first, second,
+            "a write moves the mark even with the same bytes"
+        );
+        assert!(p.touch("/s/a.txt"));
+        assert_ne!(p.file_stamp(Path::new("/s/a.txt")), Some(second));
+        assert_eq!(p.file("/s/a.txt").expect("file"), b"x");
+        assert!(p.remove_file("/s/a.txt"));
+        assert_eq!(p.file_stamp(Path::new("/s/a.txt")), None);
+        assert!(!p.touch("/s/a.txt"));
+        assert_eq!(p.file_stamp(Path::new("/s")), None, "a folder has no stamp");
     }
 
     #[test]
