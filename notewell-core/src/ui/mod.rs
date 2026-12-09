@@ -9,7 +9,8 @@
 //!    [`doc_tabs`] (the document tab strip, with [`doc_tabs_menu`], its right-click menu), then,
 //!    while find is open, the [`find_bar`], then, while the file changed or vanished on disk,
 //!    the [`disk_banner`], then the editor area ([`editor`], with [`gutter`] and [`rendered`],
-//!    inside [`zoom`]'s Ctrl+wheel catcher). The sidebar's header is as tall as the tab strip, so their bottom
+//!    [`doc_images`] serving the Markdown views' pictures by [`image_paths`]' rules, inside
+//!    [`zoom`]'s Ctrl+wheel catcher). The sidebar's header is as tall as the tab strip, so their bottom
 //!    edges make one line;
 //! 3. [`status_bar`] — caret position, language, encoding, line ending, the last message,
 //!    across the whole window.
@@ -44,6 +45,7 @@ pub mod confirm;
 pub mod disk_banner;
 pub mod disk_sheet;
 pub mod disk_state;
+pub mod doc_images;
 pub mod doc_tabs;
 pub mod doc_tabs_menu;
 pub mod editor;
@@ -52,6 +54,7 @@ pub mod find_state;
 pub mod folder_tree;
 pub mod goto_line;
 pub mod gutter;
+pub mod image_paths;
 pub mod kit;
 pub mod recent_menu;
 pub mod rendered;

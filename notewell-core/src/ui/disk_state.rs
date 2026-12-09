@@ -10,6 +10,11 @@
 //! The banner (`disk_banner.rs`) and the sheet name their document by [`DocId`], so an answer
 //! lands on the right tab even if the tabs moved meanwhile.
 //!
+//! The same poll looks again at the Markdown views' pictures that were missing or failed
+//! ([`AppState::watch_pictures`], `doc_images.rs`): when one of those files has changed, the
+//! picture epoch moves, which is in the editor area's rebuild key, so a picture created after
+//! its document opened shows. Only failed pictures are looked at, at the poll interval.
+//!
 //! An Overwrite question can be one step of something larger, which the answer resumes
 //! ([`AfterAnswer`]): Save All asks about each of its documents whose file changed, one after
 //! another, whatever the answer to each; the close sheet's Save, refused over a change, asks
@@ -24,6 +29,7 @@ use std::time::Duration;
 use agg_gui::clock;
 use web_time::Instant;
 
+use super::doc_images::{DocImages, WeakDocImages};
 use super::state::{changed, doc_id, index_of, AppState, DocId};
 use crate::document::{DiskState, SaveError};
 use crate::workspace::SaveOutcome;
@@ -61,6 +67,10 @@ pub(super) struct DiskCells {
     after: Cell<AfterAnswer>,
     /// Save All's documents whose files changed, still to be asked about.
     save_all_queue: RefCell<VecDeque<DocId>>,
+    /// The pictures of the Markdown views on screen (dropped views fall away).
+    pictures: RefCell<Vec<WeakDocImages>>,
+    /// Moves when a failed picture changed on disk (in the editor area's rebuild key).
+    pictures_epoch: Cell<u64>,
 }
 
 impl Default for DiskCells {
@@ -72,6 +82,8 @@ impl Default for DiskCells {
             sheet_version: Cell::new(0),
             after: Cell::new(AfterAnswer::Nothing),
             save_all_queue: RefCell::new(VecDeque::new()),
+            pictures: RefCell::new(Vec::new()),
+            pictures_epoch: Cell::new(0),
         }
     }
 }
@@ -103,10 +115,40 @@ impl AppState {
     pub fn check_disk_now(&self) -> bool {
         self.disk_cells().last_poll.set(Some(clock::now()));
         let report = self.workspace().borrow_mut().check_disk(&**self.platform());
-        if report.any {
+        let pictures = self.check_pictures();
+        if report.any || pictures {
             changed();
         }
-        report.any
+        report.any || pictures
+    }
+
+    /// Look at the failed pictures of the views on screen (see the module header); moves the
+    /// picture epoch and returns true when one changed.
+    fn check_pictures(&self) -> bool {
+        let cells = self.disk_cells();
+        let live: Vec<DocImages> = {
+            let mut pictures = cells.pictures.borrow_mut();
+            pictures.retain(|weak| weak.upgrade().is_some());
+            pictures.iter().filter_map(WeakDocImages::upgrade).collect()
+        };
+        let any = live.iter().any(DocImages::failed_picture_changed);
+        if any {
+            cells.pictures_epoch.set(cells.pictures_epoch.get() + 1);
+        }
+        any
+    }
+
+    /// Have the disk poll look after `images`' failed pictures while its views live.
+    pub fn watch_pictures(&self, images: &DocImages) {
+        self.disk_cells()
+            .pictures
+            .borrow_mut()
+            .push(images.downgrade());
+    }
+
+    /// The picture epoch (see the module header).
+    pub fn pictures_epoch(&self) -> u64 {
+        self.disk_cells().pictures_epoch.get()
     }
 
     /// The banner's subject: the active document while a change on disk awaits an answer.

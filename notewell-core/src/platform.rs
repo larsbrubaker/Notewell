@@ -52,6 +52,31 @@ pub trait Platform {
     /// The stamp of the file at `path` (see [`FileStamp`]); `None` when there is no file there
     /// (or it is a folder, or it cannot be looked at).
     fn file_stamp(&self, path: &Path) -> Option<FileStamp>;
+    /// The bytes of the picture file at `path`, for a Markdown view (`ui/doc_images.rs`):
+    /// only a regular file that is not a link, at most `cap` bytes. A document's picture is
+    /// a path anyone could have written, so this is stricter than [`read_file`](Self::read_file):
+    /// a link in the document's folder must not lead to a network share or a device, and a
+    /// file growing past `cap` while it is read is cut off and refused rather than read whole.
+    ///
+    /// The default (for platforms without links, like the browser's) asks
+    /// [`file_stamp`](Self::file_stamp) whether it is a regular file within `cap`, then reads
+    /// it and checks the length again. The native shell checks the final path component with
+    /// `symlink_metadata`, opens the file once, checks the open handle and reads at most
+    /// `cap + 1` bytes; [`MemoryPlatform`] refuses its links
+    /// ([`MemoryPlatform::insert_link`]).
+    fn read_picture(&self, path: &Path, cap: u64) -> io::Result<Vec<u8>> {
+        let stamp = self
+            .file_stamp(path)
+            .ok_or_else(|| not_a_regular_file(path))?;
+        if stamp.len > cap {
+            return Err(too_large(path, cap));
+        }
+        let bytes = self.read_file(path)?;
+        if bytes.len() as u64 > cap {
+            return Err(too_large(path, cap));
+        }
+        Ok(bytes)
+    }
     /// The entries of the folder at `path`, sorted with [`sort_entries`]. Errors when `path` is
     /// not a folder (which is how the core tells folders from files).
     fn list_dir(&self, path: &Path) -> io::Result<Vec<DirEntry>>;
@@ -73,6 +98,14 @@ pub trait Platform {
     /// native shell also resolves links and the real spelling through the file system.
     fn canonical_path(&self, path: &Path) -> PathBuf {
         lexical_normalize(path)
+    }
+    /// A url the bytes of the file at `path` can be fetched from over http when
+    /// [`read_file`](Self::read_file) cannot supply them. Only pictures in Markdown ask
+    /// (`ui/doc_images.rs`): the web demo publishes its sample folder's pictures beside the
+    /// page rather than compiling them in. `None` by default, natively and in the tests, so
+    /// nothing is ever fetched there.
+    fn published_url(&self, _path: &Path) -> Option<String> {
+        None
     }
 }
 
@@ -166,6 +199,12 @@ pub struct MemoryPlatform {
     last_mark: Cell<u128>,
     /// How many times [`Platform::canonical_path`] was called (tests count the work).
     canonical_calls: Cell<usize>,
+    /// How many times [`Platform::read_file`] was called for each key (tests count the work).
+    reads: RefCell<BTreeMap<String, usize>>,
+    /// Symbolic links: a key and the key it points at. Only a link as the last component of
+    /// a path is followed (enough for the picture tests), by [`Platform::read_file`] and
+    /// [`Platform::file_stamp`] as a real file system does.
+    links: RefCell<BTreeMap<String, String>>,
 }
 
 impl MemoryPlatform {
@@ -214,6 +253,19 @@ impl MemoryPlatform {
     /// Add a folder (needed only for empty ones).
     pub fn insert_dir(&self, path: impl AsRef<Path>) {
         self.dirs.borrow_mut().insert(memory_key(path.as_ref()));
+    }
+
+    /// Add a symbolic link at `path` pointing at `target` (see the `links` field).
+    pub fn insert_link(&self, path: impl AsRef<Path>, target: impl AsRef<Path>) {
+        self.links
+            .borrow_mut()
+            .insert(memory_key(path.as_ref()), memory_key(target.as_ref()));
+    }
+
+    /// The key `path` reads from: its link's target when it is a link, else its own.
+    fn followed_key(&self, path: &Path) -> String {
+        let key = memory_key(path);
+        self.links.borrow().get(&key).cloned().unwrap_or(key)
     }
 
     /// Delete a file; returns whether it existed.
@@ -294,6 +346,16 @@ impl MemoryPlatform {
         self.canonical_calls.get()
     }
 
+    /// How many times [`Platform::read_file`] has been called for `path` so far (failed
+    /// reads included).
+    pub fn read_calls(&self, path: impl AsRef<Path>) -> usize {
+        self.reads
+            .borrow()
+            .get(&memory_key(path.as_ref()))
+            .copied()
+            .unwrap_or(0)
+    }
+
     /// The last title passed to [`Platform::set_window_title`].
     pub fn window_title(&self) -> String {
         self.title.borrow().clone()
@@ -302,13 +364,15 @@ impl MemoryPlatform {
 
 impl Platform for MemoryPlatform {
     fn read_file(&self, path: &Path) -> io::Result<Vec<u8>> {
+        *self.reads.borrow_mut().entry(memory_key(path)).or_insert(0) += 1;
         if let Some(kind) = self.read_failures.borrow().get(&memory_key(path)) {
             return Err(io::Error::new(
                 *kind,
                 format!("{} cannot be read (simulated)", path.display()),
             ));
         }
-        self.file(path).ok_or_else(|| not_found(path))
+        let key = self.followed_key(path);
+        self.file(&key).ok_or_else(|| not_found(path))
     }
 
     fn write_file(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -330,7 +394,7 @@ impl Platform for MemoryPlatform {
     }
 
     fn file_stamp(&self, path: &Path) -> Option<FileStamp> {
-        let key = memory_key(path);
+        let key = self.followed_key(path);
         let len = self.files.borrow().get(&key)?.len() as u64;
         let modified = self.marks.borrow().get(&key).copied().unwrap_or(0);
         Some(FileStamp { len, modified })
@@ -404,6 +468,19 @@ impl Platform for MemoryPlatform {
         *self.title.borrow_mut() = title.to_owned();
     }
 
+    fn read_picture(&self, path: &Path, cap: u64) -> io::Result<Vec<u8>> {
+        if self.links.borrow().contains_key(&memory_key(path)) {
+            return Err(not_a_regular_file(path));
+        }
+        let stamp = self
+            .file_stamp(path)
+            .ok_or_else(|| not_a_regular_file(path))?;
+        if stamp.len > cap {
+            return Err(too_large(path, cap));
+        }
+        self.read_file(path)
+    }
+
     /// The tree key (either separator, `.` and `..` resolved), as a path.
     fn canonical_path(&self, path: &Path) -> PathBuf {
         self.canonical_calls.set(self.canonical_calls.get() + 1);
@@ -433,6 +510,25 @@ fn memory_key(path: &Path) -> String {
         }
     }
     format!("/{}", parts.join("/"))
+}
+
+/// The error of [`Platform::read_picture`] for a path that is not a regular file.
+pub fn not_a_regular_file(path: &Path) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!(
+            "{} is not a regular file (a link, folder or device)",
+            path.display()
+        ),
+    )
+}
+
+/// The error of [`Platform::read_picture`] for a file larger than `cap`.
+pub fn too_large(path: &Path, cap: u64) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("{} is larger than {cap} bytes", path.display()),
+    )
 }
 
 fn not_found(path: &Path) -> io::Error {
@@ -487,6 +583,7 @@ mod tests {
         assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
         p.clear_read_failure("/r/a.txt");
         assert_eq!(p.read_file(Path::new("/r/a.txt")).expect("reads"), b"x");
+        assert_eq!(p.read_calls("/r/./a.txt"), 2, "failed reads count too");
         assert_eq!(
             p.canonical_path(Path::new("/r/sub/../a.txt")),
             Path::new("/r/a.txt")
@@ -512,6 +609,34 @@ mod tests {
         assert_eq!(p.file_stamp(Path::new("/s/a.txt")), None);
         assert!(!p.touch("/s/a.txt"));
         assert_eq!(p.file_stamp(Path::new("/s")), None, "a folder has no stamp");
+    }
+
+    #[test]
+    fn links_are_followed_but_never_read_as_pictures() {
+        let p = MemoryPlatform::new().with_file("/r/a.png", "pixels");
+        p.insert_link("/r/link.png", "/r/a.png");
+        assert_eq!(
+            p.read_file(Path::new("/r/link.png")).expect("reads"),
+            b"pixels"
+        );
+        assert_eq!(
+            p.file_stamp(Path::new("/r/link.png")).map(|s| s.len),
+            Some(6)
+        );
+        let err = p
+            .read_picture(Path::new("/r/link.png"), 100)
+            .expect_err("a link is refused");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(
+            p.read_picture(Path::new("/r/a.png"), 100).expect("reads"),
+            b"pixels"
+        );
+        let err = p
+            .read_picture(Path::new("/r/a.png"), 5)
+            .expect_err("over the cap");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(p.read_picture(Path::new("/r"), 100).is_err(), "a folder");
+        assert!(p.read_picture(Path::new("/r/none.png"), 100).is_err());
     }
 
     #[test]

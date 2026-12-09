@@ -7,6 +7,11 @@
 //! - **files** — Notewell's own sources, compiled in (`notewell_core::samples`), in a
 //!   `MemoryPlatform` under `/notewell`; saving writes there, so edits last until the page
 //!   reloads (the session keeps unsaved text across reloads);
+//! - **pictures** — the sample folder's pictures are not compiled in; the deployed site (and
+//!   `bun run dev`) serves them beside the page (`notewell_core::samples::published_sample_url`),
+//!   so [`Platform::published_url`] names that url and a Markdown file's picture is fetched
+//!   from there by the browser. Pictures anywhere else, and web pictures a document links to,
+//!   are not fetched;
 //! - **dialogs** — the browser has no file system to pick from: Open files picks nothing,
 //!   Open folder goes back to `/notewell`, and Save As picks nothing;
 //! - **session** — `localStorage` under [`SESSION_KEY`];
@@ -34,7 +39,7 @@ use agg_gui_web_shell::{
     start, LocalStorageSettings, RedrawPolicy, SettingsStore, WebShellConfig, WebShellControl,
     WebShellError, WebShellHost,
 };
-use notewell_core::samples::{demo_path, demo_platform, DEMO_ROOT};
+use notewell_core::samples::{demo_path, demo_platform, published_sample_url, DEMO_ROOT};
 use notewell_core::workspace::APP_NAME;
 use notewell_core::{
     build_app, install_theme_and_fonts, AppState, DirEntry, FileStamp, MemoryPlatform, Platform,
@@ -95,6 +100,10 @@ impl Platform for WebPlatform {
         if let Err(err) = self.storage.save(json) {
             web_sys_log(&format!("notewell: could not save the session: {err}"));
         }
+    }
+
+    fn published_url(&self, path: &Path) -> Option<String> {
+        published_sample_url(path)
     }
 
     fn set_window_title(&self, title: &str) {

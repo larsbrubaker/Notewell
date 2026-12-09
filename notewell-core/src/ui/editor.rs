@@ -10,6 +10,11 @@
 //! - Markdown, Split: the source editor and a read-only `MarkdownView` side by side; the
 //!   preview is rebuilt whenever the buffer's content epoch moves.
 //!
+//! Both Markdown views show the document's pictures through [`DocImages`]
+//! (`doc_images.rs`): resolved against the document's folder, read through the `Platform`
+//! into a cache that outlives the preview's rebuilds and handed to each view as its image
+//! provider, never fetched from the web.
+//!
 //! The text is drawn at the workspace's zoom (`zoom.rs`): [`CODE_FONT_SIZE`] times the zoom
 //! for the code editor and its gutter, the preview's size likewise, the rendered view scaled
 //! as a whole. The area sits in a [`ZoomWheel`], which turns Ctrl+wheel into zoom steps.
@@ -17,13 +22,17 @@
 //! The rebuild key ([`editor_key`]) is what the area shows: the active document's identity,
 //! its language, view and read-only state, word wrap, the theme and the zoom (and, for the
 //! rendered Markdown view, which copies the text, the document's count of writes made outside
-//! that view: reloads, replacements). It deliberately is not
+//! that view: reloads, replacements; and, for the Rendered and Split views, the document's
+//! path, which their pictures resolve against and Save As changes, and the picture epoch,
+//! which the disk poll moves when a missing picture appears, `disk_state.rs`). It
+//! deliberately is not
 //! `Workspace::version`: saving or pinning a preview tab bumps the version without changing
 //! the editor, and rebuilding then would drop the caret, the focus and the scroll position
 //! while the user types.
 
 use std::cell::RefCell;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -33,6 +42,7 @@ use agg_gui::{
     VAnchor, Widget, WidgetBase,
 };
 
+use super::doc_images::DocImages;
 use super::gutter::LineGutter;
 use super::kit::{editor_bg, fill_rect, text_centered};
 use super::rendered::RenderedMarkdown;
@@ -63,6 +73,8 @@ struct Shown {
     zoom: f64,
     /// The document's outside-edit count as `text` was read.
     outside_edits: u64,
+    /// The document's path (`None` while unsaved), which its pictures resolve against.
+    path: Option<PathBuf>,
 }
 
 /// The split view's preview font size at 100% zoom (`MarkdownView`'s default).
@@ -93,6 +105,12 @@ pub fn editor_key(state: &AppState) -> u64 {
         doc.is_read_only().hash(&mut h);
         if doc.language().is_markdown() {
             doc.markdown_view.hash(&mut h);
+            // The pictures of the Rendered and Split views resolve against its folder, which
+            // Save As can move; the Source view shows none, so it keeps its caret and scroll.
+            if doc.markdown_view != MarkdownView::Source {
+                doc.path().hash(&mut h);
+                state.pictures_epoch().hash(&mut h);
+            }
             if doc.markdown_view == MarkdownView::Rendered {
                 doc.outside_edit_count().hash(&mut h);
             }
@@ -120,6 +138,7 @@ fn build_editor(state: &AppState) -> Box<dyn Widget> {
             wrap: ws.word_wrap(),
             zoom: f64::from(ws.zoom()) / 100.0,
             outside_edits: doc.outside_edit_count(),
+            path: doc.path().map(Path::to_path_buf),
         })
     };
     let Some(shown) = shown else {
@@ -132,15 +151,18 @@ fn build_editor(state: &AppState) -> Box<dyn Widget> {
         MarkdownView::Source => code_editor(state, &shown),
         MarkdownView::Rendered => {
             let visuals = agg_gui::current_visuals();
-            Box::new(
+            let images = DocImages::new(shown.path.clone(), Rc::clone(state.platform()));
+            state.watch_pictures(&images);
+            let view =
                 RenderedMarkdown::new(state, shown.id, &shown.text, shown.outside_edits, &visuals)
-                    .with_zoom(shown.zoom),
-            )
+                    .with_zoom(shown.zoom)
+                    .with_images(&images);
+            Box::new(images.reads(Box::new(view)))
         }
         MarkdownView::Split => Box::new(
             Splitter::new(
                 code_editor(state, &shown),
-                live_preview(state, &shown.edit, shown.zoom),
+                live_preview(state, &shown.edit, shown.zoom, shown.path.clone()),
             )
             .with_ratio_handle(state.split_ratio())
             .with_h_anchor(HAnchor::STRETCH)
@@ -200,10 +222,19 @@ fn code_editor(state: &AppState, shown: &Shown) -> Box<dyn Widget> {
 }
 
 /// The split view's preview: a `MarkdownView` rebuilt when the buffer's epoch moves, in a
-/// scroll view that keeps its offset across those rebuilds.
-fn live_preview(state: &AppState, edit: &Rc<RefCell<TextEditState>>, zoom: f64) -> Box<dyn Widget> {
+/// scroll view that keeps its offset across those rebuilds. Its pictures resolve against
+/// `path`, the document's (see `doc_images.rs`).
+fn live_preview(
+    state: &AppState,
+    edit: &Rc<RefCell<TextEditState>>,
+    zoom: f64,
+    path: Option<PathBuf>,
+) -> Box<dyn Widget> {
     let (epoch_edit, text_edit) = (Rc::clone(edit), Rc::clone(edit));
     let fonts = state.fonts().clone();
+    let images = DocImages::new(path, Rc::clone(state.platform()));
+    state.watch_pictures(&images);
+    let view_images = images.clone();
     let preview = Rebuilder::new(
         move || epoch_edit.borrow().epoch,
         move || {
@@ -213,6 +244,9 @@ fn live_preview(state: &AppState, edit: &Rc<RefCell<TextEditState>>, zoom: f64) 
                     .with_code_font(Arc::clone(&fonts.mono))
                     .with_font_size(PREVIEW_FONT_SIZE * zoom)
                     .with_padding(16.0)
+                    .with_image_url_resolver(view_images.resolver())
+                    .with_image_provider(view_images.provider())
+                    .with_remote_image_loader(view_images.loader())
                     .with_h_anchor(HAnchor::STRETCH),
             )
         },
@@ -222,14 +256,13 @@ fn live_preview(state: &AppState, edit: &Rc<RefCell<TextEditState>>, zoom: f64) 
         .horizontal(false)
         .with_h_anchor(HAnchor::STRETCH)
         .with_v_anchor(VAnchor::STRETCH);
-    Box::new(
-        FlexColumn::new()
-            .with_gap(0.0)
-            .with_background(editor_bg(&agg_gui::current_visuals()))
-            .with_h_anchor(HAnchor::STRETCH)
-            .with_v_anchor(VAnchor::STRETCH)
-            .add_flex(Box::new(scroll), 1.0),
-    )
+    let column = FlexColumn::new()
+        .with_gap(0.0)
+        .with_background(editor_bg(&agg_gui::current_visuals()))
+        .with_h_anchor(HAnchor::STRETCH)
+        .with_v_anchor(VAnchor::STRETCH)
+        .add_flex(Box::new(scroll), 1.0);
+    Box::new(images.reads(Box::new(column)))
 }
 
 /// A one-line notice above the editor (the read-only reason).

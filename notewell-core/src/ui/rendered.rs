@@ -22,12 +22,18 @@
 //! `zoom` times larger, so its text (and its format toolbar) grow while the app around it
 //! does not. The rich editor has no font size of its own to set; its sizes follow agg-gui's
 //! global text-size setting, which would scale the whole app.
+//!
+//! The document's pictures load through [`DocImages`] (`doc_images.rs`): relative paths
+//! against the document's folder, read through the `Platform` into its cache and handed to
+//! the editor as its image provider (the `ImageReads` widget the editor area wraps this view
+//! in serves what the provider leaves to the loader); web pictures stay placeholders.
 
 use agg_gui::widgets::markdown_editing::{RichLayoutFonts, RichMarkdownEditor, RichThemeColors};
 use agg_gui::{
     DrawCtx, Event, EventResult, HAnchor, Rect, Size, VAnchor, Visuals, Widget, WidgetBase,
 };
 
+use super::doc_images::DocImages;
 use super::kit::{editor_bg, fill_rect};
 
 /// Space left and right of the editor.
@@ -95,6 +101,23 @@ impl RenderedMarkdown {
     pub fn with_zoom(mut self, zoom: f64) -> RenderedMarkdown {
         if zoom.is_finite() && zoom > 0.0 {
             self.zoom = zoom;
+        }
+        self
+    }
+
+    /// Load the document's pictures as `images` says (see `doc_images.rs`).
+    pub fn with_images(mut self, images: &DocImages) -> RenderedMarkdown {
+        let editor = self
+            .children
+            .first_mut()
+            .and_then(|w| w.as_any_mut())
+            .and_then(|a| a.downcast_mut::<RichMarkdownEditor>());
+        debug_assert!(editor.is_some(), "the view's child is the rich editor");
+        if let Some(editor) = editor {
+            let editor = editor.editor_mut();
+            editor.set_resolve_image_url(Some(Box::new(images.resolver())));
+            editor.set_image_provider(Some(Box::new(images.provider())));
+            editor.set_remote_image_loader(Some(images.loader()));
         }
         self
     }

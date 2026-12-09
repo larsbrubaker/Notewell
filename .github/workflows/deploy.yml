@@ -42,6 +42,8 @@ jobs:
       - name: Build wasm
         run: wasm-pack build notewell-web --target web --out-dir ../web/public/pkg --no-typescript
 
+      # vite.config.ts also copies every tracked picture (readme_hero.png, ...) into
+      # web/public/samples, so the page publishes them for the demo's Markdown files.
       - name: Build page
         working-directory: web
         run: |

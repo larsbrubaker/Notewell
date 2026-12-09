@@ -9,16 +9,26 @@
 //! the session as `session.json` in the user's config folder (`dirs::config_dir()/Notewell`),
 //! and the window title through the winit window agg-gui-shell made (set once the window
 //! exists, see `main.rs`).
+//!
+//! A Markdown picture is read with [`Platform::read_picture`], stricter than `read_file`: the
+//! last path component must not be a link (`symlink_metadata`), since a link in a document's
+//! folder could lead to a network share or a device; links in the folders above are followed,
+//! as they are for the document itself. The file is opened once and its open handle checked
+//! (a regular file within the cap), then at most `cap + 1` bytes are read, so a file that
+//! grows meanwhile is refused rather than read whole. The open is not made non-blocking (that
+//! needs `libc`'s flag, a dependency this crate does not have): a FIFO is refused by the
+//! `symlink_metadata` check before the open, and only a FIFO swapped in between the check and
+//! the open, by someone who can write the document's folder, could block it.
 
 use std::cell::RefCell;
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use agg_gui_shell::winit::window::Window;
-use notewell_core::platform::{lexical_normalize, sort_entries};
+use notewell_core::platform::{lexical_normalize, not_a_regular_file, sort_entries, too_large};
 use notewell_core::{DirEntry, FileStamp, Platform};
 
 /// The desktop platform (see the module header).
@@ -50,6 +60,27 @@ impl Platform for NativePlatform {
 
     fn write_file(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
         write_atomically(path, bytes)
+    }
+
+    /// See the module header.
+    fn read_picture(&self, path: &Path, cap: u64) -> io::Result<Vec<u8>> {
+        if !std::fs::symlink_metadata(path)?.file_type().is_file() {
+            return Err(not_a_regular_file(path));
+        }
+        let file = File::open(path)?;
+        let meta = file.metadata()?;
+        if !meta.is_file() {
+            return Err(not_a_regular_file(path));
+        }
+        if meta.len() > cap {
+            return Err(too_large(path, cap));
+        }
+        let mut bytes = Vec::with_capacity(meta.len() as usize);
+        file.take(cap.saturating_add(1)).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > cap {
+            return Err(too_large(path, cap));
+        }
+        Ok(bytes)
     }
 
     /// Length and modified time from the metadata (links followed); `None` for a folder or a
@@ -313,6 +344,44 @@ mod tests {
             ]
         );
         assert!(p.list_dir(&dir.join("b.txt")).is_err());
+        std::fs::remove_dir_all(&dir).expect("clean up");
+    }
+
+    /// A link to `target` at `link`, or `None` where the OS refuses (Windows without the
+    /// right to make links).
+    fn symlink_file(target: &Path, link: &Path) -> Option<()> {
+        #[cfg(unix)]
+        return std::os::unix::fs::symlink(target, link).ok();
+        #[cfg(windows)]
+        return std::os::windows::fs::symlink_file(target, link).ok();
+        #[cfg(not(any(unix, windows)))]
+        return None;
+    }
+
+    #[test]
+    fn pictures_are_read_only_from_regular_files_within_the_cap() {
+        let dir = scratch("picture");
+        let file = dir.join("a.png");
+        std::fs::write(&file, b"0123456789").expect("write");
+        let p = NativePlatform::new();
+        assert_eq!(p.read_picture(&file, 10).expect("reads"), b"0123456789");
+        let err = p.read_picture(&file, 9).expect_err("over the cap");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        let err = p.read_picture(&dir, 100).expect_err("a folder");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(p.read_picture(&dir.join("none.png"), 100).is_err());
+        let link = dir.join("link.png");
+        match symlink_file(&file, &link) {
+            Some(()) => {
+                assert_eq!(
+                    p.read_file(&link).expect("plain reads follow links"),
+                    b"0123456789"
+                );
+                let err = p.read_picture(&link, 100).expect_err("a link is refused");
+                assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+            }
+            None => eprintln!("skipping the link check: this OS refused to make a link"),
+        }
         std::fs::remove_dir_all(&dir).expect("clean up");
     }
 }

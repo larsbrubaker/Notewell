@@ -4,13 +4,27 @@
 //! snapshot of this repository (via `include_str!`, so it is always the sources the demo was
 //! built from). The sidebar browses it under [`DEMO_ROOT`] and edits stay in memory. The tests
 //! use it too, as a realistic tree.
+//!
+//! Pictures are not compiled in (they would swell the wasm download). The web build publishes
+//! every picture the repository tracks beside the page instead, under [`PUBLISHED_SAMPLES`]
+//! with the same relative path (`web/vite.config.ts` copies them into `web/public/` for both
+//! `bun run dev` and `bun run build`), and [`published_sample_url`] maps a sample path to that
+//! url, which `notewell-web` fetches when a Markdown file shows the picture.
 
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 
 use crate::platform::MemoryPlatform;
 
 /// Where the sample folder sits in the memory tree.
 pub const DEMO_ROOT: &str = "/notewell";
+
+/// The folder, relative to the web page, its sample pictures are published in. Keep it in
+/// step with `SAMPLES_DIR` in `web/vite.config.ts`.
+pub const PUBLISHED_SAMPLES: &str = "samples/";
+
+/// The extensions of the files published as pictures (compared case-insensitively). Keep it
+/// in step with `PICTURE_EXTENSIONS` in `web/vite.config.ts`.
+pub const PICTURE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "svg", "webp", "bmp", "ico"];
 
 /// Every sample file: its path below [`DEMO_ROOT`] and its contents. Add new sources here.
 pub const SAMPLE_FILES: &[(&str, &str)] = &[
@@ -123,6 +137,14 @@ pub const SAMPLE_FILES: &[(&str, &str)] = &[
     ),
     ("notewell-core/src/ui/zoom.rs", include_str!("ui/zoom.rs")),
     (
+        "notewell-core/src/ui/doc_images.rs",
+        include_str!("ui/doc_images.rs"),
+    ),
+    (
+        "notewell-core/src/ui/image_paths.rs",
+        include_str!("ui/image_paths.rs"),
+    ),
+    (
         "notewell-core/src/highlight/mod.rs",
         include_str!("highlight/mod.rs"),
     ),
@@ -156,4 +178,78 @@ pub fn demo_platform() -> MemoryPlatform {
 /// The full memory-tree path of a sample file given its path below [`DEMO_ROOT`].
 pub fn demo_path(relative: &str) -> PathBuf {
     PathBuf::from(format!("{DEMO_ROOT}/{relative}"))
+}
+
+/// The url, relative to the web page, the sample picture at `path` (a memory-tree path below
+/// [`DEMO_ROOT`]) is published at; `None` for a path outside the sample folder, one that
+/// climbs out of it, or a file that is not a picture by its extension. Each path segment is
+/// percent-encoded except for the characters a url keeps as they are.
+pub fn published_sample_url(path: &Path) -> Option<String> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    if !PICTURE_EXTENSIONS.contains(&extension.as_str()) {
+        return None;
+    }
+    let mut components = path.components();
+    let root_ok = matches!(components.next(), Some(Component::RootDir))
+        && matches!(
+            components.next(),
+            Some(Component::Normal(first)) if Some(first) == Path::new(DEMO_ROOT).file_name()
+        );
+    if !root_ok {
+        return None;
+    }
+    let mut segments = Vec::new();
+    for component in components {
+        match component {
+            Component::Normal(part) => segments.push(encode_segment(part.to_str()?)),
+            _ => return None,
+        }
+    }
+    (!segments.is_empty()).then(|| format!("{PUBLISHED_SAMPLES}{}", segments.join("/")))
+}
+
+/// `segment` with every byte outside the url's unreserved characters as `%XX`.
+fn encode_segment(segment: &str) -> String {
+    let mut out = String::with_capacity(segment.len());
+    for byte in segment.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sample_pictures_map_to_their_published_url() {
+        let url = |p: &str| published_sample_url(Path::new(p));
+        assert_eq!(
+            url("/notewell/readme_hero.png").as_deref(),
+            Some("samples/readme_hero.png")
+        );
+        assert_eq!(
+            url("/notewell/docs/A Pic.PNG").as_deref(),
+            Some("samples/docs/A%20Pic.PNG")
+        );
+        assert_eq!(
+            url("/notewell/img/logo.svg").as_deref(),
+            Some("samples/img/logo.svg")
+        );
+    }
+
+    #[test]
+    fn other_paths_are_not_published() {
+        let url = |p: &str| published_sample_url(Path::new(p));
+        assert_eq!(url("/notewell/README.md"), None, "not a picture");
+        assert_eq!(url("/elsewhere/a.png"), None, "outside the sample folder");
+        assert_eq!(url("/notewell/../a.png"), None, "climbs out");
+        assert_eq!(url("notewell/a.png"), None, "not rooted");
+        assert_eq!(url("/notewell"), None);
+        assert_eq!(url("/notewell/noext"), None);
+    }
 }
