@@ -42,9 +42,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use agg_gui::{
-    DrawCtx, Event, EventResult, FlexColumn, FlexRow, HAnchor, MarkdownView as MarkdownPreview,
-    Rebuilder, Rect, ScrollView, Size, Splitter, TextArea, TextAreaHistory, TextAreaScrollInfo,
-    TextEditState, VAnchor, Widget, WidgetBase,
+    DrawCtx, Event, EventResult, FlexColumn, FlexRow, HAnchor, HighlightSpan,
+    MarkdownView as MarkdownPreview, Rebuilder, Rect, ScrollView, Size, Splitter,
+    StatefulHighlighter, TextArea, TextAreaHistory, TextAreaScrollInfo, TextEditState, VAnchor,
+    Widget, WidgetBase,
 };
 
 use super::doc_images::DocImages;
@@ -194,7 +195,7 @@ fn code_editor(state: &AppState, shown: &Shown) -> Box<dyn Widget> {
         .with_padding(CODE_PADDING)
         .with_history(shown.history.clone())
         .with_scroll_watch(Rc::clone(&watch))
-        .with_stateful_highlighter(SyntaxHighlighter::new(shown.language))
+        .with_stateful_highlighter(LanguageHighlighter::new(shown.language))
         .with_word_wrap(shown.wrap)
         .with_frame(false)
         .with_read_only(shown.read_only.is_some())
@@ -218,6 +219,42 @@ fn code_editor(state: &AppState, shown: &Shown) -> Box<dyn Widget> {
         .add_flex(Box::new(area), 1.0);
     agg_gui::focus::request_focus(EDITOR_FOCUS_ID);
     with_banner(state, shown, Box::new(row))
+}
+
+/// The document's [`SyntaxHighlighter`] with its language in its revision. A `TextArea`
+/// rebuilt on the same history keeps the highlighting of the one before it when the
+/// highlighter has the same type and revision, so a document whose language changed must not
+/// look the same to it.
+struct LanguageHighlighter {
+    inner: SyntaxHighlighter,
+    revision: u64,
+}
+
+impl LanguageHighlighter {
+    fn new(language: Language) -> Self {
+        let mut h = DefaultHasher::new();
+        language.hash(&mut h);
+        LanguageHighlighter {
+            inner: SyntaxHighlighter::new(language),
+            revision: h.finish(),
+        }
+    }
+}
+
+impl StatefulHighlighter for LanguageHighlighter {
+    type State = <SyntaxHighlighter as StatefulHighlighter>::State;
+
+    fn highlight_line(
+        &self,
+        line: &str,
+        state_in: &Self::State,
+    ) -> (Vec<HighlightSpan>, Self::State) {
+        self.inner.highlight_line(line, state_in)
+    }
+
+    fn revision(&self) -> u64 {
+        self.revision.wrapping_add(self.inner.revision())
+    }
 }
 
 /// `content` under the read-only banner when the shown document is read-only, else as is.
@@ -399,5 +436,20 @@ impl Widget for EmptyHint {
 
     fn on_event(&mut self, _event: &Event) -> EventResult {
         EventResult::Ignored
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An editor rebuilt for a document whose language changed must not take over the old
+    /// language's highlighting: agg-gui keeps it only for the same highlighter type and revision.
+    #[test]
+    fn each_language_highlighter_has_its_own_revision() {
+        let rust = LanguageHighlighter::new(Language::Rust).revision();
+        assert_eq!(rust, LanguageHighlighter::new(Language::Rust).revision());
+        assert_ne!(rust, LanguageHighlighter::new(Language::Python).revision());
+        assert_ne!(rust, LanguageHighlighter::new(Language::Plain).revision());
     }
 }
