@@ -123,6 +123,61 @@ fn ctrl_page_down_and_up_switch_tabs_like_ctrl_tab() {
     );
 }
 
+/// Each document's name with its text, in tab order.
+fn names_and_texts(h: &Harness) -> Vec<(String, String)> {
+    h.state
+        .workspace()
+        .borrow()
+        .documents()
+        .iter()
+        .map(|d| (d.name().to_owned(), d.text()))
+        .collect()
+}
+
+/// Ctrl+Shift+PageUp / Ctrl+Shift+PageDown, through the `App` with the editor focused, move
+/// the active tab one place left / right in agg-gui's tab strip (the editor and the shortcut
+/// handler both leave the chord to it). The tab stays active, no text changes and the editor
+/// keeps the keyboard.
+#[test]
+fn ctrl_shift_page_keys_move_the_active_tab_with_the_editor_focused() {
+    let mut h = three_tabs();
+    let mut before = names_and_texts(&h);
+    let names =
+        |h: &Harness| -> Vec<String> { names_and_texts(h).into_iter().map(|(n, _)| n).collect() };
+    assert_eq!(names(&h), ["README.md", "lib.rs", "workspace.rs"]);
+
+    chord(&mut h, Key::PageUp, command(true));
+    assert_eq!(
+        names(&h),
+        ["README.md", "workspace.rs", "lib.rs"],
+        "moved left"
+    );
+    assert_eq!(active(&h), 1, "the moved tab stays active");
+    chord(&mut h, Key::PageUp, command(true));
+    assert_eq!(names(&h), ["workspace.rs", "README.md", "lib.rs"]);
+    assert_eq!(active(&h), 0);
+    chord(&mut h, Key::PageUp, command(true));
+    assert_eq!(active(&h), 0, "nothing further left");
+
+    chord(&mut h, Key::PageDown, command(true));
+    assert_eq!(
+        names(&h),
+        ["README.md", "workspace.rs", "lib.rs"],
+        "moved right"
+    );
+    assert_eq!(active(&h), 1);
+
+    let mut after = names_and_texts(&h);
+    before.sort();
+    after.sort();
+    assert_eq!(after, before, "every document kept its text");
+    assert_eq!(
+        h.app.focused_widget_type_name(),
+        Some("TextArea"),
+        "the editor keeps the keyboard"
+    );
+}
+
 /// Plain Ctrl+Tab switches tabs on every platform, macOS included, where Cmd+Tab belongs to
 /// the system's app switcher and never reaches the window.
 #[test]
