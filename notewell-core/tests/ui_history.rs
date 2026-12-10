@@ -5,7 +5,8 @@
 //! disk forgets the steps, so undo never leads back into the text it replaced, and the
 //! Markdown Split view's source editor shares the Source view's history. An edit made outside
 //! the editor (in the rendered Markdown view, by Replace or Replace All) is one undo step of its
-//! own, which redo re-applies.
+//! own, which redo re-applies; several Replace clicks in a row undo one at a time, and a
+//! Replace All forgets an undone step that redo could otherwise have put back over it.
 
 mod common;
 
@@ -223,4 +224,52 @@ fn replace_all_is_one_undo_step_and_redo_reapplies_it() {
     command_char(&mut h, 'z', false);
     command_char(&mut h, 'z', false);
     assert_eq!(h.active_text().len(), before.len() - 1, "then the typing");
+}
+
+#[test]
+fn several_replace_clicks_undo_one_at_a_time() {
+    let mut h = two_tabs();
+    let mut texts = vec![h.active_text()];
+    h.state.open_find(true);
+    *h.state.find_query_cell().borrow_mut() = "Workspace".to_owned();
+    h.state.find_query_changed();
+    *h.state.find_replacement_cell().borrow_mut() = "Wurkspace".to_owned();
+    h.settle();
+    for _ in 0..3 {
+        h.state.replace_current();
+        h.settle();
+        texts.push(h.active_text());
+    }
+    assert_ne!(texts[2], texts[3], "each click replaced a match");
+    h.state.close_find();
+    h.settle();
+    for back in (0..3).rev() {
+        command_char(&mut h, 'z', false);
+        assert_eq!(
+            h.active_text(),
+            texts[back],
+            "one replace undone per Ctrl+Z"
+        );
+    }
+}
+
+#[test]
+fn replace_all_while_redo_is_pending_forgets_the_redo() {
+    let mut h = two_tabs();
+    let original = h.active_text();
+    type_text(&mut h, "k");
+    command_char(&mut h, 'z', false);
+    assert_eq!(h.active_text(), original);
+    replace(&mut h, "Workspace", "Wurkspace", true);
+    let replaced = h.active_text();
+    command_char(&mut h, 'y', false);
+    assert_eq!(
+        h.active_text(),
+        replaced,
+        "the undone typing cannot be redone over it"
+    );
+    command_char(&mut h, 'z', false);
+    assert_eq!(h.active_text(), original);
+    command_char(&mut h, 'y', false);
+    assert_eq!(h.active_text(), replaced, "redo re-applies the Replace All");
 }

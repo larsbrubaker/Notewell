@@ -5,7 +5,9 @@
 //! without copying, and beside it a `TextAreaHistory` (`with_history`) with the editor's undo
 //! steps and scroll position, so both survive a tab switch. A write to the buffer from outside
 //! the editor (Replace, the rendered Markdown view) becomes an undo step of its own; a reload
-//! and restored session text are where undo stops (`set_text_as_baseline`, the history cleared). Alongside them the document keeps what saving needs (CLAUDE.md, "Never lose
+//! and restored session text are where undo stops (`set_text_as_baseline`, the history cleared).
+//! The history keeps agg-gui's default memory budget (8 MiB of text snapshots, but never fewer
+//! than 10 steps): a few hundred steps of an ordinary source file, ten of a 5 MB log. Alongside them the document keeps what saving needs (CLAUDE.md, "Never lose
 //! or rewrite a user's file"):
 //!
 //! - the encoding and line ending detected by `encoding::decode`, so an unedited save writes
@@ -353,7 +355,7 @@ impl Document {
 
     /// Replace the whole text (caret to the start), bumping the buffer's epoch. Counts as an
     /// outside edit ([`outside_edit_count`](Self::outside_edit_count)), and is one undo step in
-    /// the editor (Replace All), which records it the next time it edits, undoes or redoes.
+    /// the editor (Replace All), recorded at once.
     pub fn set_text(&mut self, text: String) {
         self.replace_text(text);
         self.note_outside_edit();
@@ -391,9 +393,13 @@ impl Document {
     }
 
     /// Record a write to the shared buffer made directly (not through
-    /// [`set_text`](Self::set_text)) by something other than the rendered Markdown view.
+    /// [`set_text`](Self::set_text)) by something other than the rendered Markdown view. The
+    /// write becomes an undo step of its own now (`TextAreaHistory::record_outside_change`), so
+    /// several Replace clicks in a row undo one at a time; after a reload, which clears the
+    /// history first, there is nothing left to record.
     pub fn note_outside_edit(&mut self) {
         self.outside_edits = self.outside_edits.wrapping_add(1);
+        self.history.record_outside_change();
     }
 
     /// Move the caret (and collapse the selection) to byte `offset`, clamped to the text and
