@@ -49,10 +49,14 @@
 //! area (agg-gui's focus traversal, as Tab does outside the editor; the Windows pane-cycling
 //! key), so the keyboard can always leave the editor.
 //!
-//! In the browser: the web shell claims Ctrl/Cmd+PageUp / PageDown from the page
-//! (`notewell-web`), but browsers that reserve those chords still switch their own tabs, and
-//! every browser keeps Ctrl+Tab, so there a click on a tab is the way that always works. F6
-//! also moves the browser's focus to its address bar.
+//! F3 / Shift+F3 outside the find bar's fields use the kept query, bar open or closed, and open
+//! the bar when there is no query yet (`AppState::find_again`).
+//!
+//! In the browser: the web build claims these shortcuts from the page
+//! ([`crate::web_keys`], which also lists the ones the browser keeps and why), but browsers
+//! that reserve a chord (Ctrl+N, Ctrl+W, Ctrl+Tab, Ctrl+PageUp / PageDown) still act on it, so
+//! there a click on a tab is the way that always works. F6 also moves the browser's focus to
+//! its address bar.
 
 pub mod confirm;
 pub mod disk_banner;
@@ -173,11 +177,7 @@ pub fn handle_shortcut(state: &AppState, key: &Key, mods: Modifiers) -> bool {
     if !command_modifier_pressed(mods) {
         return match key {
             Key::F(3) if !mods.alt => {
-                if mods.shift {
-                    state.find_prev();
-                } else {
-                    state.find_next();
-                }
+                state.find_again(mods.shift);
                 true
             }
             Key::Escape if state.find_open() => {

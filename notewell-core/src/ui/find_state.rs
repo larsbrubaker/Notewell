@@ -237,6 +237,19 @@ impl AppState {
         self.select_with(|m| search::next_match(m, from));
     }
 
+    /// F3 (`back` false) / Shift+F3 (true) outside the find bar's fields, bar open or not:
+    /// step to the next / previous match of the kept query; with no query yet, open the bar
+    /// (find, not replace) so one can be typed.
+    pub fn find_again(&self, back: bool) {
+        if self.find_cells().query.borrow().is_empty() {
+            self.open_find(false);
+        } else if back {
+            self.find_prev();
+        } else {
+            self.find_next();
+        }
+    }
+
     /// Shift+Enter / Shift+F3: select the match before the selection, wrapping.
     pub fn find_prev(&self) {
         let from = self.selection_bounds().map_or(0, |(lo, _)| lo);

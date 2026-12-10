@@ -22,6 +22,7 @@
 //! - [`ui`] — the widget tree: toolbar, tabs, sidebar, editor, status bar, and `AppState`,
 //!   the actions they trigger. The shells call [`install_theme_and_fonts`], make an
 //!   [`AppState`] and hand [`build_app`]'s `App` to their window.
+//! - [`web_keys`] — the shortcuts the web build takes from the browser.
 //!
 //! Rules that hold across the crate: no widgets in the model modules (the UI reads
 //! them); no file system or browser access except through [`Platform`]; a file saved without
@@ -41,6 +42,7 @@ pub mod samples;
 pub mod search;
 pub mod session;
 pub mod ui;
+pub mod web_keys;
 pub mod workspace;
 
 pub use disk_watch::DiskReport;

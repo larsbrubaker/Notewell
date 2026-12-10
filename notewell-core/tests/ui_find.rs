@@ -479,3 +479,68 @@ fn replace_is_ctrl_h_but_cmd_option_f_on_macos() {
         assert_eq!(replace_shortcut_label(), "Ctrl+H");
     }
 }
+
+/// F3 / Shift+F3 with the bar closed: the kept query steps through the matches without
+/// opening the bar; with no query yet they open the bar to type one (the browser's F3 is
+/// claimed in the web build, so this is the only find that runs there).
+#[test]
+fn f3_and_shift_f3_with_the_bar_closed_use_the_kept_query_or_open_the_bar() {
+    let mut h = Harness::new();
+    h.open("/test/alphas.txt");
+    assert_eq!(h.query(), "");
+    h.press(Key::F(3));
+    assert!(h.state.find_open(), "F3 with no query opens the bar");
+    assert!(h.has_named("find-bar"));
+    h.type_text("alpha");
+    assert_eq!(h.query(), "alpha", "the query field has the keyboard");
+    h.press(Key::Escape);
+    assert!(!h.state.find_open());
+
+    h.select(0, 0);
+    h.press(Key::F(3));
+    assert!(!h.state.find_open(), "a kept query finds without the bar");
+    assert_eq!(h.selection(), (0, 5), "the first alpha from the caret");
+    h.press(Key::F(3));
+    assert_eq!(h.selection(), (11, 16));
+    h.press(Key::F(3));
+    assert_eq!(h.selection(), (23, 28));
+    h.shift(Key::F(3));
+    assert_eq!(h.selection(), (11, 16), "Shift+F3 goes back");
+    h.shift(Key::F(3));
+    assert_eq!(h.selection(), (0, 5));
+    h.shift(Key::F(3));
+    assert_eq!(h.selection(), (23, 28), "and wraps to the last");
+    assert!(!h.state.find_open());
+    assert_eq!(h.text(), ALPHAS, "the document is untouched");
+
+    // Shift+F3 with no query opens the bar too.
+    let mut h = Harness::new();
+    h.open("/test/alphas.txt");
+    h.shift(Key::F(3));
+    assert!(h.state.find_open(), "Shift+F3 with no query opens the bar");
+    h.type_text("beta");
+    assert_eq!(h.query(), "beta");
+}
+
+/// F3 / Shift+F3 with the bar open step through the matches whether the query field or the
+/// editor has the keyboard.
+#[test]
+fn f3_and_shift_f3_with_the_bar_open_step_from_the_editor_too() {
+    let mut h = Harness::new();
+    h.open("/test/alphas.txt");
+    h.command_key('f');
+    h.type_text("alpha");
+    assert_eq!(h.selection(), (0, 5));
+    agg_gui::focus::request_focus(notewell_core::ui::editor::EDITOR_FOCUS_ID);
+    h.settle();
+    h.press(Key::F(3));
+    assert!(h.state.find_open());
+    assert_eq!(h.selection(), (11, 16));
+    assert_eq!(h.status(), "2 of 3");
+    h.shift(Key::F(3));
+    assert_eq!(h.selection(), (0, 5));
+    h.shift(Key::F(3));
+    assert_eq!(h.selection(), (23, 28), "wraps back to the last");
+    assert_eq!(h.query(), "alpha", "F3 typed nothing into the query");
+    assert_eq!(h.text(), ALPHAS, "nor into the document");
+}

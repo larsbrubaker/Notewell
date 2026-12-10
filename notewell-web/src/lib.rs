@@ -22,12 +22,13 @@
 //! every few seconds while it changes. While the theme is System it follows the browser's
 //! `prefers-color-scheme` (agg-gui's `detect_system_theme`), checked from the idle hook, which
 //! also runs the disk watcher (`AppState::poll_disk`; nothing else writes the memory files,
-//! so it only ever finds Notewell's own saves, which it ignores). The zoom shortcuts
-//! (Ctrl+= / Ctrl+- / Ctrl+0) are claimed so they zoom the editor rather than the page;
-//! Ctrl+Shift+T is not claimable (the browser keeps it to reopen its own tabs).
-//! Ctrl+PageUp / PageDown (with or without Shift) are claimed for Notewell's own tabs; a
-//! browser that reserves them still switches its own tabs, and every browser keeps Ctrl+Tab,
-//! so a click on a tab is the way that always works there.
+//! so it only ever finds Notewell's own saves, which it ignores). Notewell's shortcuts are
+//! claimed from the browser before the keyboard bridge starts
+//! (`notewell_core::web_keys::claim_web_keys`, which lists them and the ones left to the
+//! browser): Ctrl+F opens only Notewell's find bar, F3 steps its matches, the zoom keys zoom
+//! the editor rather than the page. A browser that reserves a chord (Ctrl+N, Ctrl+W, Ctrl+Tab,
+//! Ctrl+PageUp / PageDown in a browser tab) still acts on it, so a click on a tab is the way
+//! that always works there.
 //!
 //! On native targets the crate is empty (a workspace member only so fmt and clippy cover it).
 
@@ -37,7 +38,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use agg_gui_web_shell::agg_gui::{App, Key};
+use agg_gui_web_shell::agg_gui::App;
 use agg_gui_web_shell::{
     start, LocalStorageSettings, RedrawPolicy, SettingsStore, WebShellConfig, WebShellControl,
     WebShellError, WebShellHost,
@@ -125,18 +126,9 @@ pub fn main() -> Result<(), JsValue> {
     let config = WebShellConfig::new(CANVAS_ID)
         .with_app_name(APP_NAME)
         .with_device_label("notewell-web")
-        .with_redraw_policy(RedrawPolicy::Reactive)
-        .with_claimed_shortcut('s')
-        .with_claimed_shortcut('o')
-        .with_claimed_shortcut('b')
-        .with_claimed_shortcut('n')
-        .with_claimed_shortcut('w')
-        .with_claimed_shortcut('=')
-        .with_claimed_shortcut('+')
-        .with_claimed_shortcut('-')
-        .with_claimed_shortcut('0')
-        .with_claimed_key_chord(Key::PageDown)
-        .with_claimed_key_chord(Key::PageUp);
+        .with_redraw_policy(RedrawPolicy::Reactive);
+    // Before `start` installs the keyboard listeners (see the module header).
+    notewell_core::web_keys::claim_web_keys();
     start(config, |init| {
         let fonts = install_theme_and_fonts(init.device_scale()).map_err(WebShellError::app)?;
         let platform = Rc::new(WebPlatform {
