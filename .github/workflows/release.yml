@@ -1,0 +1,31 @@
+# Release builds of Notewell, through the rust-apps family's shared release workflow in
+# NativeInstaller: a Linux tar.gz, a Windows zip and setup exe, and a macOS universal zip.
+#
+# A tag `v*` (matching the workspace version) builds everything and publishes a GitHub Release.
+# A manual run (workflow_dispatch) only builds the packages and keeps them as workflow artifacts.
+#
+# The uninstall GUID identifies Notewell's install on every PC: it must never change.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    uses: larsbrubaker/NativeInstaller/.github/workflows/rust-app-release.yml@main
+    with:
+      name: Notewell
+      id: notewell
+      package: notewell-native
+      bin: notewell
+      siblings: agg-gui agg-rust tess2-rust
+      ico: assets/icon/notewell.ico
+      png: assets/icon/notewell-1024.png
+      uninstall-guid: "{EF69F67D-3B05-4435-B241-6261A735B7A8}"
+      linux-packages: libgtk-3-dev
+      macos-category: public.app-category.developer-tools
