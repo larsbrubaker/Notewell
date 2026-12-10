@@ -27,5 +27,7 @@ jobs:
       ico: assets/icon/notewell.ico
       png: assets/icon/notewell-1024.png
       uninstall-guid: "{EF69F67D-3B05-4435-B241-6261A735B7A8}"
+      # The bundled fonts' licenses (SIL OFL 1.1) ship beside the app with the README and LICENSE.
+      files: README.md LICENSE notewell-core/assets/fonts/CascadiaCode-LICENSE-OFL.txt
       linux-packages: libgtk-3-dev
       macos-category: public.app-category.developer-tools
