@@ -1,9 +1,18 @@
-//! A headless harness shared by the disk, recent-files and zoom tests (`ui_disk.rs`,
-//! `ui_recent.rs`, `ui_zoom.rs`): the real widget tree (`build_app`) over a `MemoryPlatform`
+//! A headless harness shared by the disk, recent-files, zoom, picture and tab-key tests
+//! (`ui_disk.rs`, `ui_recent.rs`, `ui_zoom.rs`, `ui_images.rs`, `ui_tab_keys.rs`): the real
+//! widget tree (`build_app`) over a `MemoryPlatform`
 //! the test keeps a handle to (so it can play another program changing files), laid out and
 //! painted into a software framebuffer, with clicks, keys and the wheel sent through the same
 //! `App` entry points the shells use. The OS theme reads as Dark, so pixels do not depend on
 //! the host.
+//!
+//! Each harness makes its test thread a UI thread with a queue of its own, as the native shell
+//! makes its one window thread the UI thread. libtest runs tests on parallel threads, and a
+//! thread bound to no queue shares agg-gui's main queue with every other such thread: its
+//! posts, wakeups and the count of picture loads in flight
+//! (`remote_images_in_flight_on_this_thread`) would include the other tests' (a picture a
+//! parallel test has queued for its next layout made `ui_images.rs` fail about one run in
+//! three).
 //!
 //! `NOTEWELL_SNAPSHOT_DIR=dir` makes [`Harness::snapshot`] write PNGs there.
 
@@ -55,6 +64,8 @@ impl Harness {
         platform: MemoryPlatform,
         workspace: Option<Workspace>,
     ) -> Harness {
+        // Before anything queues work: this test's loads and posts on a queue of its own.
+        agg_gui::ui_thread::mark_current_thread_as_ui_thread_with_own_queue();
         let fonts = install_theme_and_fonts(1.0).expect("bundled fonts load");
         let platform = Rc::new(platform);
         let workspace = workspace.unwrap_or_else(|| {

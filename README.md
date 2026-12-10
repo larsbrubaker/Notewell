@@ -59,7 +59,9 @@ on Windows, double-click `run-windows.cmd` (or run `run-windows.cmd [PATH...]`).
 | Ctrl+W, middle-click a tab | Close tab |
 | Ctrl+Shift+T | Reopen the last closed tab (desktop only; the browser keeps it) |
 | Right-click / long-press the Open button | Recent files |
-| Ctrl+PageDown / Ctrl+PageUp | Next / previous tab |
+| Ctrl+Tab / Ctrl+Shift+Tab, Ctrl+PageDown / Ctrl+PageUp | Next / previous tab (with two or more open; in the browser, clicking a tab always works, since browsers keep Ctrl+Tab and some keep Ctrl+PageUp / PageDown) |
+| Ctrl+Shift+PageDown / Ctrl+Shift+PageUp | Move the tab right / left |
+| F6 / Shift+F6 | Move the keyboard to the next / previous area (desktop; browsers use F6 for the address bar) |
 | Ctrl+B | Show or hide the sidebar (outside the Markdown editor, where it is bold) |
 | Ctrl+F | Find (the selection, if one line, becomes the query) |
 | Ctrl+H (Cmd+Option+F on macOS, where Cmd+H hides the app) | Find and replace |
@@ -69,7 +71,9 @@ on Windows, double-click `run-windows.cmd` (or run `run-windows.cmd [PATH...]`).
 | Ctrl+-, Ctrl+wheel back | Zoom out |
 | Ctrl+0, click the zoom in the status bar | Zoom back to 100% |
 
-On macOS, Cmd takes the place of Ctrl.
+On macOS, Cmd takes the place of Ctrl, except in Ctrl+Tab / Ctrl+Shift+Tab: switching tabs
+stays on Ctrl there, because macOS keeps Cmd+Tab for switching apps (Cmd+PageDown /
+Cmd+PageUp switch tabs too).
 
 ## License
 

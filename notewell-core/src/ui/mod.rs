@@ -37,9 +37,21 @@
 //! Shift+O open folder, S save, Shift+S save as, Alt+S save all, W close, B sidebar, F find,
 //! H replace (Option+F on macOS, where Cmd+H is the system's Hide; [`is_replace_shortcut`]),
 //! G go to line, Shift+T reopen the last closed tab, = or + zoom in, - zoom out,
-//! 0 reset the zoom, PageDown / PageUp next / previous tab (and Tab / Shift+Tab, once agg-gui
-//! stops reserving Ctrl+Tab for focus traversal). Without a modifier, F3 / Shift+F3 find the
-//! next / previous match and Esc closes the find bar.
+//! 0 reset the zoom, PageDown / PageUp (without Shift, which moves a tab in the tab strip) and
+//! Tab / Shift+Tab (without Alt) next / previous tab. Ctrl+Tab is also taken with plain Ctrl on
+//! macOS, where Cmd+Tab is the system's app switcher. agg-gui offers Ctrl/Cmd+Tab to this
+//! handler before its own focus traversal and never to the focused widget, so the editor
+//! (which takes a plain Tab to indent) cannot keep it. The handler claims it only with two or
+//! more tabs open; otherwise, and for keys it does not use, it answers `false` and agg-gui's
+//! traversal moves the keyboard on. Without a modifier, F3 / Shift+F3 find the next / previous
+//! match, Esc closes the find bar, and F6 / Shift+F6 move the keyboard to the next / previous
+//! area (agg-gui's focus traversal, as Tab does outside the editor; the Windows pane-cycling
+//! key), so the keyboard can always leave the editor.
+//!
+//! In the browser: the web shell claims Ctrl/Cmd+PageUp / PageDown from the page
+//! (`notewell-web`), but browsers that reserve those chords still switch their own tabs, and
+//! every browser keeps Ctrl+Tab, so there a click on a tab is the way that always works. F6
+//! also moves the browser's focus to its address bar.
 
 pub mod confirm;
 pub mod disk_banner;
@@ -150,6 +162,15 @@ fn shows_sidebar(state: &AppState) -> bool {
 
 /// Run a shortcut; returns whether `key` was one.
 pub fn handle_shortcut(state: &AppState, key: &Key, mods: Modifiers) -> bool {
+    if *key == Key::Tab && (mods.ctrl || command_modifier_pressed(mods)) && !mods.alt {
+        // Plain Ctrl too: on macOS Cmd+Tab never reaches the window. With fewer than two tabs
+        // the chord is left to agg-gui's focus traversal (see the module header).
+        if state.workspace().borrow().documents().len() < 2 {
+            return false;
+        }
+        switch_tab(state, mods.shift);
+        return true;
+    }
     if !command_modifier_pressed(mods) {
         return match key {
             Key::F(3) if !mods.alt => {
@@ -162,6 +183,10 @@ pub fn handle_shortcut(state: &AppState, key: &Key, mods: Modifiers) -> bool {
             }
             Key::Escape if state.find_open() => {
                 state.close_find();
+                true
+            }
+            Key::F(6) if !mods.alt => {
+                agg_gui::focus::request_focus_traversal(!mods.shift);
                 true
             }
             _ => false,
@@ -186,17 +211,20 @@ pub fn handle_shortcut(state: &AppState, key: &Key, mods: Modifiers) -> bool {
             'g' => state.open_goto(),
             _ => return false,
         },
-        Key::Tab | Key::PageDown | Key::PageUp => {
-            let back = matches!(key, Key::PageUp) || (matches!(key, Key::Tab) && mods.shift);
-            if back {
-                state.prev_tab();
-            } else {
-                state.next_tab();
-            }
-        }
+        // With Shift these move a tab in the tab strip instead.
+        Key::PageDown | Key::PageUp if !mods.shift => switch_tab(state, matches!(key, Key::PageUp)),
         _ => return false,
     }
     true
+}
+
+/// The previous tab when `back`, else the next one; both wrap at the ends.
+fn switch_tab(state: &AppState, back: bool) {
+    if back {
+        state.prev_tab();
+    } else {
+        state.next_tab();
+    }
 }
 
 /// Whether the macOS shortcut conventions apply (from agg-gui's current platform).

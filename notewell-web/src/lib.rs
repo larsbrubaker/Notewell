@@ -25,6 +25,9 @@
 //! so it only ever finds Notewell's own saves, which it ignores). The zoom shortcuts
 //! (Ctrl+= / Ctrl+- / Ctrl+0) are claimed so they zoom the editor rather than the page;
 //! Ctrl+Shift+T is not claimable (the browser keeps it to reopen its own tabs).
+//! Ctrl+PageUp / PageDown (with or without Shift) are claimed for Notewell's own tabs; a
+//! browser that reserves them still switches its own tabs, and every browser keeps Ctrl+Tab,
+//! so a click on a tab is the way that always works there.
 //!
 //! On native targets the crate is empty (a workspace member only so fmt and clippy cover it).
 
@@ -34,7 +37,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use agg_gui_web_shell::agg_gui::App;
+use agg_gui_web_shell::agg_gui::{App, Key};
 use agg_gui_web_shell::{
     start, LocalStorageSettings, RedrawPolicy, SettingsStore, WebShellConfig, WebShellControl,
     WebShellError, WebShellHost,
@@ -131,7 +134,9 @@ pub fn main() -> Result<(), JsValue> {
         .with_claimed_shortcut('=')
         .with_claimed_shortcut('+')
         .with_claimed_shortcut('-')
-        .with_claimed_shortcut('0');
+        .with_claimed_shortcut('0')
+        .with_claimed_key_chord(Key::PageDown)
+        .with_claimed_key_chord(Key::PageUp);
     start(config, |init| {
         let fonts = install_theme_and_fonts(init.device_scale()).map_err(WebShellError::app)?;
         let platform = Rc::new(WebPlatform {
