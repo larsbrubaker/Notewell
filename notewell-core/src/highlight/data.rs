@@ -4,7 +4,13 @@
 //! YAML `name:` or a TOML `name =` (bare, dotted or quoted) is a key, a TOML `[table]` header is
 //! a type, and a CSS `property:` on a line without a `{` is an attribute. Values get strings,
 //! numbers (TOML dates and times count as numbers) and `true`/`false`/`null`-style keywords.
+//!
+//! Lines carry state (`state.rs`): JSONC and CSS block comments and TOML's `"""`/`'''`
+//! strings run on over later lines. Without that context (`guess`), a CSS line whose trimmed
+//! start is `*` or `*/` is taken for a block-comment continuation instead. YAML has no
+//! multi-line state here (block scalars are not tracked).
 
+use super::state::{open_comment, open_string, resume, LineState};
 use super::{
     at_word_start, char_at, char_end, ident_end, indent_end, is_ident_char, is_ident_start,
     number_end, string_end, Spans, TokenKind,
@@ -18,20 +24,26 @@ fn next_non_space(line: &str, i: usize) -> Option<u8> {
         .find(|b| *b != b' ' && *b != b'\t')
 }
 
-/// Tokenize one line of JSON (comments as in JSONC are accepted).
-pub(super) fn json(line: &str, out: &mut Spans) {
+/// Tokenize one line of JSON (comments as in JSONC are accepted), starting in `state`;
+/// returns the state the line ends in.
+pub(super) fn json(line: &str, state: LineState, out: &mut Spans) -> LineState {
     let bytes = line.as_bytes();
-    let mut i = 0;
+    let (mut i, state) = resume(line, state, out);
+    if state != LineState::Code {
+        return state;
+    }
     while i < bytes.len() {
         let rest = &line[i..];
         let b = bytes[i];
         if rest.starts_with("//") {
             out.push(i, line.len(), TokenKind::Comment);
-            return;
+            return LineState::Code;
         }
-        if let Some(body) = rest.strip_prefix("/*") {
-            let end = body.find("*/").map_or(line.len(), |p| i + 2 + p + 2);
-            out.push(i, end, TokenKind::Comment);
+        if rest.starts_with("/*") {
+            let (end, after) = open_comment(line, i, "/*", "*/", false, out);
+            if after != LineState::Code {
+                return after;
+            }
             i = end;
         } else if b == b'"' || b == b'\'' {
             let end = string_end(line, i, b, true);
@@ -60,6 +72,7 @@ pub(super) fn json(line: &str, out: &mut Spans) {
             i = char_end(line, i);
         }
     }
+    LineState::Code
 }
 
 /// Tokenize one line of YAML.
@@ -173,15 +186,20 @@ fn token_end(line: &str, i: usize) -> usize {
         .map_or(line.len(), |p| i + p)
 }
 
-/// Tokenize one line of TOML (or an INI file: `;` comments at the line start also work).
-pub(super) fn toml(line: &str, out: &mut Spans) {
+/// Tokenize one line of TOML (or an INI file: `;` comments at the line start also work),
+/// starting in `state`; returns the state the line ends in.
+pub(super) fn toml(line: &str, state: LineState, out: &mut Spans) -> LineState {
     let bytes = line.as_bytes();
+    let (resumed, state) = resume(line, state, out);
+    if state != LineState::Code {
+        return state;
+    }
     let start = indent_end(line);
-    let mut i = start;
-    match bytes.get(start) {
+    let mut i = resumed.max(start);
+    match bytes.get(start).filter(|_| resumed == 0) {
         Some(b';') => {
             out.push(start, line.len(), TokenKind::Comment);
-            return;
+            return LineState::Code;
         }
         Some(b'[') => {
             let end = line[start..]
@@ -202,12 +220,16 @@ pub(super) fn toml(line: &str, out: &mut Spans) {
         let b = bytes[i];
         if b == b'#' {
             out.push(i, line.len(), TokenKind::Comment);
-            return;
+            return LineState::Code;
         }
         if rest.starts_with("\"\"\"") || rest.starts_with("'''") {
-            let delim = &rest[..3];
-            let end = rest[3..].find(delim).map_or(line.len(), |p| i + 3 + p + 3);
-            out.push(i, end, TokenKind::String);
+            // Basic `"""` strings take escapes; literal `'''` strings do not.
+            let basic = b == b'"';
+            let close = if basic { "\"\"\"" } else { "'''" };
+            let (end, after) = open_string(line, i, i + 3, close, basic, true, out);
+            if after != LineState::Code {
+                return after;
+            }
             i = end;
         } else if b == b'"' || b == b'\'' {
             let end = string_end(line, i, b, b == b'"');
@@ -236,6 +258,7 @@ pub(super) fn toml(line: &str, out: &mut Spans) {
             i = char_end(line, i);
         }
     }
+    LineState::Code
 }
 
 /// Characters of a TOML bare key, number, date or keyword.
@@ -256,13 +279,18 @@ fn toml_token_end(line: &str, i: usize) -> usize {
     end
 }
 
-/// Tokenize one line of CSS (also SCSS and Less, roughly).
-pub(super) fn css(line: &str, out: &mut Spans) {
+/// Tokenize one line of CSS (also SCSS and Less, roughly), starting in `state`; returns the
+/// state the line ends in. `guess` (no line state known) turns on the comment-continuation
+/// guess.
+pub(super) fn css(line: &str, state: LineState, guess: bool, out: &mut Spans) -> LineState {
     let bytes = line.as_bytes();
     let start = indent_end(line);
-    let mut i = 0;
+    let (mut i, state) = resume(line, state, out);
+    if state != LineState::Code {
+        return state;
+    }
     let lead = &line[start..];
-    if lead == "*" || lead.starts_with("* ") || lead.starts_with("*/") {
+    if guess && (lead == "*" || lead.starts_with("* ") || lead.starts_with("*/")) {
         match lead.find("*/") {
             Some(p) => {
                 out.push(start, start + p + 2, TokenKind::Comment);
@@ -270,7 +298,7 @@ pub(super) fn css(line: &str, out: &mut Spans) {
             }
             None => {
                 out.push(start, line.len(), TokenKind::Comment);
-                return;
+                return LineState::Code;
             }
         }
     }
@@ -278,13 +306,15 @@ pub(super) fn css(line: &str, out: &mut Spans) {
     while i < bytes.len() {
         let rest = &line[i..];
         let b = bytes[i];
-        if let Some(body) = rest.strip_prefix("/*") {
-            let end = body.find("*/").map_or(line.len(), |p| i + 2 + p + 2);
-            out.push(i, end, TokenKind::Comment);
+        if rest.starts_with("/*") {
+            let (end, after) = open_comment(line, i, "/*", "*/", false, out);
+            if after != LineState::Code {
+                return after;
+            }
             i = end;
         } else if rest.starts_with("//") {
             out.push(i, line.len(), TokenKind::Comment);
-            return;
+            return LineState::Code;
         } else if b == b'"' || b == b'\'' {
             let end = string_end(line, i, b, true);
             out.push(i, end, TokenKind::String);
@@ -338,6 +368,7 @@ pub(super) fn css(line: &str, out: &mut Spans) {
             i = char_end(line, i);
         }
     }
+    LineState::Code
 }
 
 /// The end of a CSS identifier (letters, digits, `_`, `-`).

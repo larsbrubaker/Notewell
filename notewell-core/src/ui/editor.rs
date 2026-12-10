@@ -55,7 +55,7 @@ use super::state::{doc_id, AppState, DocId};
 use super::zoom::ZoomWheel;
 use crate::document::MarkdownView;
 use crate::fonts::fa;
-use crate::highlight::highlighter_for;
+use crate::highlight::SyntaxHighlighter;
 use crate::language::Language;
 
 /// The code editor's font size at 100% zoom.
@@ -194,7 +194,7 @@ fn code_editor(state: &AppState, shown: &Shown) -> Box<dyn Widget> {
         .with_padding(CODE_PADDING)
         .with_history(shown.history.clone())
         .with_scroll_watch(Rc::clone(&watch))
-        .with_highlighter(highlighter_for(shown.language))
+        .with_stateful_highlighter(SyntaxHighlighter::new(shown.language))
         .with_word_wrap(shown.wrap)
         .with_frame(false)
         .with_read_only(shown.read_only.is_some())

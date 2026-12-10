@@ -8,8 +8,8 @@
 //! - [`encoding`] — file bytes to text and back, byte for byte (BOMs, UTF-16, line endings).
 //! - [`fingerprint`] — a stable length-and-hash identity of a file's bytes.
 //! - [`language`] — the language of a file from its name.
-//! - [`highlight`] — the line-oriented syntax highlighter and its light/dark palette, ready
-//!   for `agg_gui::TextArea::with_highlighter`.
+//! - [`highlight`] — the syntax highlighter (line by line, carrying state between lines) and
+//!   its light/dark palette, ready for `agg_gui::TextArea::with_stateful_highlighter`.
 //! - [`platform`] — the seam to the shells, and the in-memory implementation.
 //! - [`document`] — one open document: its buffer, dirtiness, and safe saving.
 //! - [`workspace`] — the tabs, the active tab, the sidebar root and the view toggles.

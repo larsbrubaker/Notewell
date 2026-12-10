@@ -169,6 +169,10 @@ pub const SAMPLE_FILES: &[(&str, &str)] = &[
         "notewell-core/src/highlight/data.rs",
         include_str!("highlight/data.rs"),
     ),
+    (
+        "notewell-core/src/highlight/state.rs",
+        include_str!("highlight/state.rs"),
+    ),
 ];
 
 /// A memory platform holding the sample folder at [`DEMO_ROOT`].

@@ -1,22 +1,26 @@
-//! Syntax highlighting: one line of text in, coloured byte ranges out.
+//! Syntax highlighting: one line of text and the state the line above left in, coloured byte
+//! ranges and the state for the next line out.
 //!
-//! agg-gui's `TextArea::with_highlighter` hook is stateless and per *visual* line: it hands the
-//! highlighter one wrapped line at a time and paints the returned `(start, end, color)` runs.
-//! So this tokenizer is line-oriented with no state carried between lines. Constructs that span
-//! lines are approximated:
+//! The editor installs a [`SyntaxHighlighter`] through agg-gui's
+//! `TextArea::with_stateful_highlighter`, which calls [`highlight_line_from`] once per source
+//! line from the top, handing each line the [`LineState`] the line above left, and caches the
+//! result per line (an edit re-highlights only the lines whose state it changes). So
+//! constructs that span lines colour every line they cover: block comments (C-family, Rust
+//! nested, PowerShell `<# #>`, HTML/XML `<!-- -->`, JSONC and CSS),
+//! Rust strings and raw strings, Python triple quotes, JS/TS template literals, Go raw
+//! strings, C# verbatim strings, shell and SQL quotes, TOML multi-line strings, CDATA, and
+//! Markdown fenced code.
 //!
-//! - block comments are coloured only on the line that opens them, plus (C-like languages) any
-//!   line whose trimmed start is `*` or `*/` (the usual doc-comment continuation style);
-//! - HTML/XML comments likewise colour a line that closes a comment with `-->`;
-//! - multi-line strings (Python triple quotes, JS template literals) colour only their first
-//!   line.
-//!
-//! A highlighter that carries state between lines is roadmap step 3 (an agg-gui upgrade).
+//! [`highlight_line`] tokenizes a line with no context. Where a line could be the middle of a
+//! comment, it guesses from its look instead (a C-like line starting `*` or `*/`, an HTML line
+//! closing `-->`). [`highlighter_for`] is the stateless per-row closure built on it.
 //!
 //! Layout of the module:
-//! - this file: [`TokenKind`], [`Span`], [`highlight_line`] (dispatch by [`Language`]),
-//!   [`SyntaxPalette`] and [`highlighter_for`] (the `TextArea` adapter), and the small byte
-//!   scanners the tokenizers share;
+//! - this file: [`TokenKind`], [`Span`], [`highlight_line`] and [`highlight_line_from`]
+//!   (dispatch by [`Language`]), [`SyntaxPalette`], [`SyntaxHighlighter`] and
+//!   [`highlighter_for`] (the `TextArea` adapters), and the small byte scanners the tokenizers
+//!   share;
+//! - `state.rs`: [`LineState`] and the scanners that carry a comment or string across lines;
 //! - `clike.rs`: the table-driven tokenizer for code (comment prefixes, quotes, keywords), and
 //!   one table per language;
 //! - `keywords.rs`: the keyword and type-name lists those tables point at;
@@ -30,8 +34,11 @@ mod data;
 #[rustfmt::skip]
 mod keywords;
 mod markup;
+mod state;
 
-use agg_gui::Color;
+use agg_gui::{Color, HighlightSpan, StatefulHighlighter};
+
+pub use state::LineState;
 
 use crate::language::Language;
 
@@ -101,25 +108,44 @@ pub struct Span {
     pub kind: TokenKind,
 }
 
-/// Tokenize one line (no line break in it) of `lang` source. Bytes not covered by a span are
+/// Tokenize one line (no line break in it) of `lang` source with no context: a line that
+/// looks like the inside of a comment is guessed to be one. Bytes not covered by a span are
 /// plain text.
 pub fn highlight_line(lang: Language, line: &str) -> Vec<Span> {
+    tokenize_line(lang, line, LineState::Code, true).0
+}
+
+/// Tokenize one line of `lang` source that starts in `state` (what the line above left;
+/// [`LineState::Code`] for the first line). Returns its spans and the state the next line
+/// starts in.
+pub fn highlight_line_from(lang: Language, line: &str, state: LineState) -> (Vec<Span>, LineState) {
+    tokenize_line(lang, line, state, false)
+}
+
+fn tokenize_line(
+    lang: Language,
+    line: &str,
+    state: LineState,
+    guess: bool,
+) -> (Vec<Span>, LineState) {
     let mut out = Spans::default();
-    match lang {
-        Language::Plain => {}
-        Language::Markdown => markup::markdown(line, &mut out),
-        Language::Html | Language::Xml => markup::html(line, &mut out),
-        Language::Json => data::json(line, &mut out),
-        Language::Yaml => data::yaml(line, &mut out),
-        Language::Toml => data::toml(line, &mut out),
-        Language::Css => data::css(line, &mut out),
-        code => {
-            if let Some(spec) = clike::spec_for(code) {
-                clike::tokenize(spec, line, &mut out);
-            }
+    let after = match lang {
+        Language::Plain => LineState::Code,
+        Language::Markdown => markup::markdown(line, state, &mut out),
+        Language::Html | Language::Xml => markup::html(line, state, guess, &mut out),
+        Language::Json => data::json(line, state, &mut out),
+        Language::Yaml => {
+            data::yaml(line, &mut out);
+            LineState::Code
         }
-    }
-    out.0
+        Language::Toml => data::toml(line, state, &mut out),
+        Language::Css => data::css(line, state, guess, &mut out),
+        code => match clike::spec_for(code) {
+            Some(spec) => clike::tokenize(spec, line, state, guess, &mut out),
+            None => LineState::Code,
+        },
+    };
+    (out.0, after)
 }
 
 /// The colour of each [`TokenKind`] for one theme.
@@ -208,7 +234,36 @@ impl SyntaxPalette {
     }
 }
 
-/// A highlighter for `TextArea::with_highlighter`. It resolves the palette from
+/// The editor's highlighter, for `TextArea::with_stateful_highlighter`: [`highlight_line_from`]
+/// for one language, coloured with the palette of the current theme. The `TextArea` drops its
+/// cached colours when the visuals change, so a dark/light flip recolours every line.
+#[derive(Clone, Copy, Debug)]
+pub struct SyntaxHighlighter {
+    lang: Language,
+}
+
+impl SyntaxHighlighter {
+    pub fn new(lang: Language) -> Self {
+        Self { lang }
+    }
+}
+
+impl StatefulHighlighter for SyntaxHighlighter {
+    type State = LineState;
+
+    fn highlight_line(&self, line: &str, state_in: &LineState) -> (Vec<HighlightSpan>, LineState) {
+        let palette = SyntaxPalette::for_visuals(agg_gui::current_visuals().is_dark());
+        let (spans, state) = highlight_line_from(self.lang, line, *state_in);
+        let runs = spans
+            .into_iter()
+            .map(|s| (s.start, s.end, palette.color(s.kind)))
+            .collect();
+        (runs, state)
+    }
+}
+
+/// A stateless per-row highlighter for `TextArea::with_highlighter` (no line context; see
+/// [`highlight_line`]). It resolves the palette from
 /// `agg_gui::current_visuals()` on every call, so a dark/light flip repaints in the new
 /// colours (the TextArea re-rasters on a visuals-epoch change).
 pub fn highlighter_for(lang: Language) -> impl Fn(&str) -> Vec<(usize, usize, Color)> + 'static {

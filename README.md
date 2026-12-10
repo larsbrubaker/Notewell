@@ -16,7 +16,8 @@ Notewell's own source code.
   opens a preview tab that the next click replaces; edit it or double-click to keep it. Drag a
   tab to move it. Each tab keeps its own undo history and scroll position when you switch away
   and back.
-- **Code** — syntax colouring chosen by file extension, line numbers, word wrap.
+- **Code** — syntax colouring chosen by file extension (block comments, multi-line strings and
+  Markdown code fences coloured on every line they span), line numbers, word wrap.
 - **Markdown, natively** — a rendered view you can type in, the source, or both side by side.
 - **Folder sidebar** — the folder you are working in, as a tree (Ctrl+B to hide).
 - **Your files stay yours** — encoding (UTF-8, UTF-8 with BOM, UTF-16) and line endings

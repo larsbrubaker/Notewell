@@ -3,19 +3,51 @@
 //! Markdown: code-fence lines, ATX headings and setext underlines, thematic breaks, blockquote
 //! `>` markers, list bullets and numbers (with task boxes), link reference definitions, and
 //! inline code, `*emphasis*`, `**strong**`, links, images, autolinks, bare URLs and inline HTML
-//! tags. Lines *inside* a fenced block are not recognised as code (no cross-line state; see
-//! `mod.rs`), so they get ordinary inline highlighting.
+//! tags. With line state (`state.rs`), the lines inside a fenced block are code down to the
+//! closing fence; without it they get ordinary inline highlighting.
 //!
-//! HTML/XML: tags, attribute names, quoted values, entities, comments and CDATA. A line that
-//! closes a comment (`-->` with no `<!--` before it) is coloured as comment up to the close.
+//! HTML/XML: tags, attribute names, quoted values, entities, comments and CDATA; comments and
+//! CDATA run on over later lines. Without line state (`guess`), a line that closes a comment
+//! (`-->` with no `<!--` before it) is coloured as comment up to the close.
 
+use super::state::{open_comment, open_string, resume, LineState};
 use super::{
     at_word_start, char_at, char_end, indent_end, is_ident_char, is_ident_start, string_end, Spans,
     TokenKind,
 };
 
-/// Tokenize one line of Markdown source.
-pub(super) fn markdown(line: &str, out: &mut Spans) {
+/// Tokenize one line of Markdown source, starting in `state`; returns the state the line ends
+/// in: [`LineState::Fence`] from an opening code fence down to its closing one.
+pub(super) fn markdown(line: &str, state: LineState, out: &mut Spans) -> LineState {
+    let start = indent_end(line);
+    let rest = &line[start..];
+    if let LineState::Fence { fence, len } = state {
+        let run = rest.bytes().take_while(|b| *b == fence).count();
+        if run >= len && rest[run..].trim().is_empty() {
+            out.push(start, line.len(), TokenKind::Code);
+            return LineState::Code;
+        }
+        out.push(0, line.len(), TokenKind::Code);
+        return state;
+    }
+    markdown_line(line, out);
+    match rest.bytes().next() {
+        Some(fence @ (b'`' | b'~')) => {
+            let run = rest.bytes().take_while(|b| *b == fence).count();
+            // A backtick fence's info string has no backticks (else it is inline code).
+            let opens = run >= 3 && !(fence == b'`' && rest[run..].contains('`'));
+            if opens {
+                LineState::Fence { fence, len: run }
+            } else {
+                LineState::Code
+            }
+        }
+        _ => LineState::Code,
+    }
+}
+
+/// One line of Markdown source outside a fenced block.
+fn markdown_line(line: &str, out: &mut Spans) {
     let bytes = line.as_bytes();
     let start = indent_end(line);
     let rest = &line[start..];
@@ -229,11 +261,15 @@ fn emphasis(line: &str, i: usize, out: &mut Spans) -> usize {
     i + run
 }
 
-/// Tokenize one line of HTML or XML.
-pub(super) fn html(line: &str, out: &mut Spans) {
+/// Tokenize one line of HTML or XML, starting in `state`; returns the state the line ends
+/// in. `guess` (no line state known) turns on the comment-close guess.
+pub(super) fn html(line: &str, state: LineState, guess: bool, out: &mut Spans) -> LineState {
     let bytes = line.as_bytes();
-    let mut i = 0;
-    if let Some(p) = line.find("-->") {
+    let (mut i, state) = resume(line, state, out);
+    if state != LineState::Code {
+        return state;
+    }
+    if let Some(p) = line.find("-->").filter(|_| guess) {
         if !line[..p].contains("<!--") {
             let start = indent_end(line);
             out.push(start, p + 3, TokenKind::Comment);
@@ -242,13 +278,17 @@ pub(super) fn html(line: &str, out: &mut Spans) {
     }
     while i < bytes.len() {
         let rest = &line[i..];
-        if let Some(body) = rest.strip_prefix("<!--") {
-            let end = body.find("-->").map_or(line.len(), |p| i + 4 + p + 3);
-            out.push(i, end, TokenKind::Comment);
+        if rest.starts_with("<!--") {
+            let (end, after) = open_comment(line, i, "<!--", "-->", false, out);
+            if after != LineState::Code {
+                return after;
+            }
             i = end;
         } else if rest.starts_with("<![CDATA[") {
-            let end = rest.find("]]>").map_or(line.len(), |p| i + p + 3);
-            out.push(i, end, TokenKind::String);
+            let (end, after) = open_string(line, i, i + 9, "]]>", false, true, out);
+            if after != LineState::Code {
+                return after;
+            }
             i = end;
         } else if bytes[i] == b'<' && tag_opens(line, i) {
             i = tag(line, i, out);
@@ -258,6 +298,7 @@ pub(super) fn html(line: &str, out: &mut Spans) {
             i = char_end(line, i);
         }
     }
+    LineState::Code
 }
 
 /// True when the `<` at `i` starts a tag (`<a`, `</a`, `<!DOCTYPE`, `<?xml`).

@@ -4,11 +4,17 @@
 //! Covers Rust, C, C++, C#, Java (and Kotlin), JavaScript, TypeScript, Python, Go, Shell
 //! (with Makefiles and Dockerfiles), PowerShell and SQL. Language quirks are flags on the
 //! spec rather than separate tokenizers: Rust raw strings, byte strings, lifetimes vs char
-//! literals and `#[attributes]`; Python string prefixes and one-line triple quotes; C#'s
-//! `@"…"`/`$"…"`; `$variables` in shells; `@decorators`; C preprocessor lines. Lines whose
-//! trimmed start is `*` or `*/` count as block-comment continuations (see `mod.rs`).
+//! literals and `#[attributes]`; Python string prefixes and triple quotes; C#'s
+//! `@"…"`/`$"…"`; `$variables` in shells; `@decorators`; C preprocessor lines.
+//!
+//! [`tokenize`] takes the [`LineState`] the line above left and returns the one this line
+//! leaves: block comments (nested in Rust), Rust strings and raw strings, Python triple
+//! quotes, template literals and Go raw strings, C# verbatim strings and shell quotes carry
+//! on to the next line. Without that context (`guess`, the stateless `highlight_line`), a line
+//! whose trimmed start is `*` or `*/` is taken for a block-comment continuation instead.
 
 use super::keywords::*;
+use super::state::{open_comment, open_string, quote_str, resume, LineState, RAW_CLOSES};
 use super::{
     at_word_start, char_at, char_end, ident_end, indent_end, is_ident_start, number_end,
     string_end, Spans, TokenKind,
@@ -19,12 +25,17 @@ use crate::language::Language;
 pub(super) struct Spec {
     /// Prefixes that comment out the rest of the line (`//`, `#`, `--`).
     line_comments: &'static [&'static str],
-    /// Block comment delimiters (`/*`, `*/`), coloured on the line that opens them.
+    /// Block comment delimiters (`/*`, `*/`).
     block_comment: Option<(&'static str, &'static str)>,
+    /// Block comments nest (Rust).
+    nested_comments: bool,
     /// Quote bytes whose strings honour backslash escapes.
     quotes: &'static [u8],
     /// Quote bytes whose strings are raw (Go backticks, shell and SQL single quotes).
     raw_quotes: &'static [u8],
+    /// Quote bytes whose strings may run on past the line end (Rust `"`, JS template
+    /// literals, Go raw strings, shell quotes).
+    multiline_quotes: &'static [u8],
     /// `"""` and `'''` strings (Python).
     triple_quotes: bool,
     /// Identifiers that prefix a string when a quote follows directly (Python `f`, `rb`, …).
@@ -37,7 +48,8 @@ pub(super) struct Spec {
     case_insensitive: bool,
     /// Identifiers starting upper case with a lower-case letter later are types.
     capitalized_types: bool,
-    /// Lines whose trimmed start is `*` or `*/` are block-comment continuations.
+    /// Without line state, lines whose trimmed start is `*` or `*/` are taken for
+    /// block-comment continuations.
     doc_continuation: bool,
     /// A line starting with `#` is a preprocessor directive (`#include <x>`).
     preprocessor: bool,
@@ -56,8 +68,10 @@ pub(super) struct Spec {
 const BASE: Spec = Spec {
     line_comments: &["//"],
     block_comment: Some(("/*", "*/")),
+    nested_comments: false,
     quotes: b"\"'",
     raw_quotes: b"",
+    multiline_quotes: b"",
     triple_quotes: false,
     string_prefixes: &[],
     string_sigils: b"",
@@ -76,6 +90,8 @@ const BASE: Spec = Spec {
 
 const RUST: Spec = Spec {
     quotes: b"\"",
+    nested_comments: true,
+    multiline_quotes: b"\"",
     keywords: RUST_KEYWORDS,
     types: RUST_TYPES,
     rust: true,
@@ -113,6 +129,7 @@ const JAVA: Spec = Spec {
 
 const JAVASCRIPT: Spec = Spec {
     quotes: b"\"'`",
+    multiline_quotes: b"`",
     keywords: JS_KEYWORDS,
     decorators: true,
     ..BASE
@@ -120,6 +137,7 @@ const JAVASCRIPT: Spec = Spec {
 
 const TYPESCRIPT: Spec = Spec {
     quotes: b"\"'`",
+    multiline_quotes: b"`",
     keywords: TS_KEYWORDS,
     types: TS_TYPES,
     decorators: true,
@@ -143,6 +161,7 @@ const PYTHON: Spec = Spec {
 
 const GO: Spec = Spec {
     raw_quotes: b"`",
+    multiline_quotes: b"`",
     keywords: GO_KEYWORDS,
     types: GO_TYPES,
     capitalized_types: false,
@@ -154,6 +173,7 @@ const SHELL: Spec = Spec {
     block_comment: None,
     quotes: b"\"`",
     raw_quotes: b"'",
+    multiline_quotes: b"\"'`",
     keywords: SHELL_KEYWORDS,
     capitalized_types: false,
     doc_continuation: false,
@@ -167,6 +187,7 @@ const POWERSHELL: Spec = Spec {
     block_comment: Some(("<#", "#>")),
     quotes: b"\"",
     raw_quotes: b"'",
+    multiline_quotes: b"\"'",
     keywords: POWERSHELL_KEYWORDS,
     case_insensitive: true,
     capitalized_types: false,
@@ -181,6 +202,7 @@ const SQL: Spec = Spec {
     line_comments: &["--"],
     quotes: b"",
     raw_quotes: b"'\"`",
+    multiline_quotes: b"'",
     keywords: SQL_KEYWORDS,
     types: SQL_TYPES,
     case_insensitive: true,
@@ -208,13 +230,23 @@ pub(super) fn spec_for(lang: Language) -> Option<&'static Spec> {
     })
 }
 
-/// Tokenize one line of code with `spec`.
-pub(super) fn tokenize(spec: &Spec, line: &str, out: &mut Spans) {
+/// Tokenize one line of code with `spec`, starting in `state`; returns the state the line
+/// ends in. `guess` (no line state known) turns on the doc-comment continuation guess.
+pub(super) fn tokenize(
+    spec: &Spec,
+    line: &str,
+    state: LineState,
+    guess: bool,
+    out: &mut Spans,
+) -> LineState {
     let bytes = line.as_bytes();
-    let mut i = 0;
+    let (mut i, state) = resume(line, state, out);
+    if state != LineState::Code {
+        return state;
+    }
 
     // Doc-comment continuation: ` * text` or ` */` is inside a block comment.
-    if spec.doc_continuation {
+    if guess && spec.doc_continuation {
         let start = indent_end(line);
         let rest = &line[start..];
         if rest == "*" || rest.starts_with("* ") || rest.starts_with("*/") {
@@ -225,7 +257,7 @@ pub(super) fn tokenize(spec: &Spec, line: &str, out: &mut Spans) {
                 }
                 None => {
                     out.push(start, line.len(), TokenKind::Comment);
-                    return;
+                    return LineState::Code;
                 }
             }
         }
@@ -261,16 +293,16 @@ pub(super) fn tokenize(spec: &Spec, line: &str, out: &mut Spans) {
             && (!spec.comment_at_word_start || i == 0 || bytes[i - 1].is_ascii_whitespace())
         {
             out.push(i, line.len(), TokenKind::Comment);
-            return;
+            return LineState::Code;
         }
 
-        // Block comments on one line (or running to the end of it).
+        // Block comments, closing on this line or a later one.
         if let Some((open, close)) = spec.block_comment {
-            if let Some(body) = rest.strip_prefix(open) {
-                let end = body
-                    .find(close)
-                    .map_or(line.len(), |p| i + open.len() + p + close.len());
-                out.push(i, end, TokenKind::Comment);
+            if rest.starts_with(open) {
+                let (end, after) = open_comment(line, i, open, close, spec.nested_comments, out);
+                if after != LineState::Code {
+                    return after;
+                }
                 i = end;
                 continue;
             }
@@ -286,16 +318,21 @@ pub(super) fn tokenize(spec: &Spec, line: &str, out: &mut Spans) {
 
         // Python triple-quoted strings.
         if spec.triple_quotes && (rest.starts_with("\"\"\"") || rest.starts_with("'''")) {
-            let end = triple_end(line, i);
-            out.push(i, end, TokenKind::String);
+            let (end, after) = triple(line, i, true, out);
+            if after != LineState::Code {
+                return after;
+            }
             i = end;
             continue;
         }
 
-        // C# `@"…"` / `$"…"`.
+        // C# `@"…"` (verbatim: no escapes, may span lines) / `$"…"`.
         if spec.string_sigils.contains(&b) && bytes.get(i + 1) == Some(&b'"') {
-            let end = string_end(line, i + 1, b'"', b == b'$');
-            out.push(i, end, TokenKind::String);
+            let verbatim = b == b'@';
+            let (end, after) = open_string(line, i, i + 2, "\"", !verbatim, verbatim, out);
+            if after != LineState::Code {
+                return after;
+            }
             i = end;
             continue;
         }
@@ -308,8 +345,12 @@ pub(super) fn tokenize(spec: &Spec, line: &str, out: &mut Spans) {
         }
 
         if spec.quotes.contains(&b) || spec.raw_quotes.contains(&b) {
-            let end = string_end(line, i, b, !spec.raw_quotes.contains(&b));
-            out.push(i, end, TokenKind::String);
+            let escapes = !spec.raw_quotes.contains(&b);
+            let multiline = spec.multiline_quotes.contains(&b);
+            let (end, after) = open_string(line, i, i + 1, quote_str(b), escapes, multiline, out);
+            if after != LineState::Code {
+                return after;
+            }
             i = end;
             continue;
         }
@@ -363,8 +404,10 @@ pub(super) fn tokenize(spec: &Spec, line: &str, out: &mut Spans) {
         if is_ident_start(c) {
             let end = ident_end(line, i);
             let word = &line[i..end];
-            if let Some(string_end) = prefixed_string(spec, line, word, end) {
-                out.push(i, string_end, TokenKind::String);
+            if let Some((string_end, after)) = prefixed_string(spec, line, word, i, end, out) {
+                if after != LineState::Code {
+                    return after;
+                }
                 i = string_end;
                 continue;
             }
@@ -377,6 +420,7 @@ pub(super) fn tokenize(spec: &Spec, line: &str, out: &mut Spans) {
 
         i = char_end(line, i);
     }
+    LineState::Code
 }
 
 /// Keyword, type or plain for an identifier.
@@ -400,9 +444,17 @@ fn classify_word(spec: &Spec, word: &str) -> Option<TokenKind> {
     }
 }
 
-/// A string that starts with an identifier prefix: Python `f"…"`/`rb'…'`, Rust `b"…"`,
-/// `b'x'`, `r"…"`, `r#"…"#`, `br"…"`, `c"…"`. Returns the string's end.
-fn prefixed_string(spec: &Spec, line: &str, word: &str, word_end: usize) -> Option<usize> {
+/// A string that starts with an identifier prefix at `start`: Python `f"…"`/`rb'…'`, Rust
+/// `b"…"`, `b'x'`, `r"…"`, `r#"…"#`, `br"…"`, `c"…"`. Colours it and returns its end and the
+/// state it leaves.
+fn prefixed_string(
+    spec: &Spec,
+    line: &str,
+    word: &str,
+    start: usize,
+    word_end: usize,
+    out: &mut Spans,
+) -> Option<(usize, LineState)> {
     let bytes = line.as_bytes();
     let next = *bytes.get(word_end)?;
     if spec.rust {
@@ -412,16 +464,26 @@ fn prefixed_string(spec: &Spec, line: &str, word: &str, word_end: usize) -> Opti
                 if bytes.get(word_end + hashes) != Some(&b'"') {
                     return None;
                 }
-                let closing = format!("\"{}", "#".repeat(hashes));
+                let close = RAW_CLOSES[hashes.min(RAW_CLOSES.len() - 1)];
                 let body = word_end + hashes + 1;
-                return Some(
-                    line[body..]
-                        .find(&closing)
-                        .map_or(line.len(), |p| body + p + closing.len()),
-                );
+                return Some(open_string(line, start, body, close, false, true, out));
             }
-            "b" | "c" if next == b'"' => return Some(string_end(line, word_end, b'"', true)),
-            "b" if next == b'\'' => return Some(string_end(line, word_end, b'\'', true)),
+            "b" | "c" if next == b'"' => {
+                return Some(open_string(
+                    line,
+                    start,
+                    word_end + 1,
+                    "\"",
+                    true,
+                    true,
+                    out,
+                ));
+            }
+            "b" if next == b'\'' => {
+                let end = string_end(line, word_end, b'\'', true);
+                out.push(start, end, TokenKind::String);
+                return Some((end, LineState::Code));
+            }
             _ => return None,
         }
     }
@@ -429,22 +491,39 @@ fn prefixed_string(spec: &Spec, line: &str, word: &str, word_end: usize) -> Opti
         return None;
     }
     let rest = &line[word_end..];
+    let raw = word.contains(['r', 'R']);
     if spec.triple_quotes && (rest.starts_with("\"\"\"") || rest.starts_with("'''")) {
-        return Some(triple_end(line, word_end));
+        let close = if rest.starts_with('"') {
+            "\"\"\""
+        } else {
+            "'''"
+        };
+        return Some(open_string(
+            line,
+            start,
+            word_end + 3,
+            close,
+            !raw,
+            true,
+            out,
+        ));
     }
     if spec.quotes.contains(&next) {
-        let raw = word.contains(['r', 'R']);
-        return Some(string_end(line, word_end, next, !raw));
+        let end = string_end(line, word_end, next, !raw);
+        out.push(start, end, TokenKind::String);
+        return Some((end, LineState::Code));
     }
     None
 }
 
-/// The end of a `"""`/`'''` string opening at `i` (the line end when it continues).
-fn triple_end(line: &str, i: usize) -> usize {
-    let delim = &line[i..i + 3];
-    line[i + 3..]
-        .find(delim)
-        .map_or(line.len(), |p| i + 3 + p + 3)
+/// A `"""`/`'''` string opening at `i`, which may run on over later lines.
+fn triple(line: &str, i: usize, escapes: bool, out: &mut Spans) -> (usize, LineState) {
+    let close = if line[i..].starts_with('"') {
+        "\"\"\""
+    } else {
+        "'''"
+    };
+    open_string(line, i, i + 3, close, escapes, true, out)
 }
 
 /// Rust `'`: a char literal (`'a'`, `'\n'`, `'\u{1F600}'`) is a string; `'a` without a closing
