@@ -7,9 +7,10 @@
 //! result per line (an edit re-highlights only the lines whose state it changes). So
 //! constructs that span lines colour every line they cover: block comments (C-family, Rust
 //! nested, PowerShell `<# #>`, HTML/XML `<!-- -->`, JSONC and CSS),
-//! Rust strings and raw strings, Python triple quotes, JS/TS template literals, Go raw
-//! strings, C# verbatim strings, shell and SQL quotes, TOML multi-line strings, CDATA, and
-//! Markdown fenced code.
+//! Rust strings, raw strings and attribute strings, Python triple quotes, Java text blocks,
+//! C++ and C# raw strings, JS/TS template literals, Go raw strings, C# verbatim strings, shell
+//! and SQL quotes, shell heredocs, PowerShell here-strings, TOML multi-line strings, CDATA,
+//! HTML `<script>`/`<style>` raw text, and Markdown fenced code.
 //!
 //! [`highlight_line`] tokenizes a line with no context. Where a line could be the middle of a
 //! comment, it guesses from its look instead (a C-like line starting `*` or `*/`, an HTML line
@@ -21,8 +22,9 @@
 //!   [`highlighter_for`] (the `TextArea` adapters), and the small byte scanners the tokenizers
 //!   share;
 //! - `state.rs`: [`LineState`] and the scanners that carry a comment or string across lines;
-//! - `clike.rs`: the table-driven tokenizer for code (comment prefixes, quotes, keywords), and
-//!   one table per language;
+//! - `clike.rs`: the table-driven tokenizer for code (comment prefixes, quotes, keywords), with
+//!   one table per language in `clike/specs.rs`, the involved literals (raw strings, regexes)
+//!   in `clike/literals.rs` and the shell pieces (heredocs, here-strings) in `clike/shell.rs`;
 //! - `keywords.rs`: the keyword and type-name lists those tables point at;
 //! - `markup.rs`: Markdown source, HTML and XML;
 //! - `data.rs`: JSON, YAML, TOML and CSS.
@@ -132,7 +134,8 @@ fn tokenize_line(
     let after = match lang {
         Language::Plain => LineState::Code,
         Language::Markdown => markup::markdown(line, state, &mut out),
-        Language::Html | Language::Xml => markup::html(line, state, guess, &mut out),
+        Language::Html => markup::html(line, state, guess, true, &mut out),
+        Language::Xml => markup::html(line, state, guess, false, &mut out),
         Language::Json => data::json(line, state, &mut out),
         Language::Yaml => {
             data::yaml(line, &mut out);

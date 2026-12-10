@@ -158,6 +158,18 @@ pub const SAMPLE_FILES: &[(&str, &str)] = &[
         include_str!("highlight/clike.rs"),
     ),
     (
+        "notewell-core/src/highlight/clike/specs.rs",
+        include_str!("highlight/clike/specs.rs"),
+    ),
+    (
+        "notewell-core/src/highlight/clike/literals.rs",
+        include_str!("highlight/clike/literals.rs"),
+    ),
+    (
+        "notewell-core/src/highlight/clike/shell.rs",
+        include_str!("highlight/clike/shell.rs"),
+    ),
+    (
         "notewell-core/src/highlight/keywords.rs",
         include_str!("highlight/keywords.rs"),
     ),

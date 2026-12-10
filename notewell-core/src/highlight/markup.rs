@@ -4,13 +4,16 @@
 //! `>` markers, list bullets and numbers (with task boxes), link reference definitions, and
 //! inline code, `*emphasis*`, `**strong**`, links, images, autolinks, bare URLs and inline HTML
 //! tags. With line state (`state.rs`), the lines inside a fenced block are code down to the
-//! closing fence; without it they get ordinary inline highlighting.
+//! closing fence; without it they get ordinary inline highlighting. A fence opens and closes
+//! only with up to three spaces of indent (CommonMark; more is an indented code line).
 //!
 //! HTML/XML: tags, attribute names, quoted values, entities, comments and CDATA; comments and
-//! CDATA run on over later lines. Without line state (`guess`), a line that closes a comment
-//! (`-->` with no `<!--` before it) is coloured as comment up to the close.
+//! CDATA run on over later lines. In HTML, the text of a `<script>` or `<style>` element is
+//! raw text down to its closing tag (a `<!--` in a script string opens no comment); it is
+//! left uncoloured. Without line state (`guess`), a line that closes a comment (`-->` with no
+//! `<!--` before it) is coloured as comment up to the close.
 
-use super::state::{open_comment, open_string, resume, LineState};
+use super::state::{find_ignore_case, open_comment, open_string, resume, LineState};
 use super::{
     at_word_start, char_at, char_end, indent_end, is_ident_char, is_ident_start, string_end, Spans,
     TokenKind,
@@ -21,9 +24,10 @@ use super::{
 pub(super) fn markdown(line: &str, state: LineState, out: &mut Spans) -> LineState {
     let start = indent_end(line);
     let rest = &line[start..];
+    let fence_indent = indent_width(&line[..start]) <= 3;
     if let LineState::Fence { fence, len } = state {
         let run = rest.bytes().take_while(|b| *b == fence).count();
-        if run >= len && rest[run..].trim().is_empty() {
+        if fence_indent && run >= len && rest[run..].trim().is_empty() {
             out.push(start, line.len(), TokenKind::Code);
             return LineState::Code;
         }
@@ -32,7 +36,7 @@ pub(super) fn markdown(line: &str, state: LineState, out: &mut Spans) -> LineSta
     }
     markdown_line(line, out);
     match rest.bytes().next() {
-        Some(fence @ (b'`' | b'~')) => {
+        Some(fence @ (b'`' | b'~')) if fence_indent => {
             let run = rest.bytes().take_while(|b| *b == fence).count();
             // A backtick fence's info string has no backticks (else it is inline code).
             let opens = run >= 3 && !(fence == b'`' && rest[run..].contains('`'));
@@ -44,6 +48,14 @@ pub(super) fn markdown(line: &str, state: LineState, out: &mut Spans) -> LineSta
         }
         _ => LineState::Code,
     }
+}
+
+/// The width in columns of an indent of spaces and tabs (a tab reaches the next multiple of 4).
+fn indent_width(indent: &str) -> usize {
+    indent.bytes().fold(0, |col, b| match b {
+        b'\t' => col + 4 - col % 4,
+        _ => col + 1,
+    })
 }
 
 /// One line of Markdown source outside a fenced block.
@@ -262,8 +274,15 @@ fn emphasis(line: &str, i: usize, out: &mut Spans) -> usize {
 }
 
 /// Tokenize one line of HTML or XML, starting in `state`; returns the state the line ends
-/// in. `guess` (no line state known) turns on the comment-close guess.
-pub(super) fn html(line: &str, state: LineState, guess: bool, out: &mut Spans) -> LineState {
+/// in. `guess` (no line state known) turns on the comment-close guess; `raw_text` (HTML)
+/// makes the text of `<script>` and `<style>` raw down to the closing tag.
+pub(super) fn html(
+    line: &str,
+    state: LineState,
+    guess: bool,
+    raw_text: bool,
+    out: &mut Spans,
+) -> LineState {
     let bytes = line.as_bytes();
     let (mut i, state) = resume(line, state, out);
     if state != LineState::Code {
@@ -285,13 +304,20 @@ pub(super) fn html(line: &str, state: LineState, guess: bool, out: &mut Spans) -
             }
             i = end;
         } else if rest.starts_with("<![CDATA[") {
-            let (end, after) = open_string(line, i, i + 9, "]]>", false, true, out);
+            let (end, after) = open_string(line, i, i + 9, "]]>", None, true, out);
             if after != LineState::Code {
                 return after;
             }
             i = end;
         } else if bytes[i] == b'<' && tag_opens(line, i) {
-            i = tag(line, i, out);
+            let end = tag(line, i, out);
+            match raw_text_close(line, i, end).filter(|_| raw_text) {
+                Some(close) => match find_ignore_case(line, end, close) {
+                    Some(p) => i = p,
+                    None => return LineState::RawText { close },
+                },
+                None => i = end,
+            }
         } else if bytes[i] == b'&' {
             i = entity(line, i, out);
         } else {
@@ -299,6 +325,23 @@ pub(super) fn html(line: &str, state: LineState, guess: bool, out: &mut Spans) -
         }
     }
     LineState::Code
+}
+
+/// The closing tag that ends the raw text after the tag `line[i..end]`, when it is a whole
+/// `<script …>` or `<style …>` opening tag (any case; not self-closing).
+fn raw_text_close(line: &str, i: usize, end: usize) -> Option<&'static str> {
+    let tag = &line[i..end];
+    if !tag.ends_with('>') || tag.ends_with("/>") {
+        return None;
+    }
+    let name = &line[i + 1..name_end(line, i + 1)];
+    if name.eq_ignore_ascii_case("script") {
+        Some("</script")
+    } else if name.eq_ignore_ascii_case("style") {
+        Some("</style")
+    } else {
+        None
+    }
 }
 
 /// True when the `<` at `i` starts a tag (`<a`, `</a`, `<!DOCTYPE`, `<?xml`).

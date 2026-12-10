@@ -4,20 +4,31 @@
 //! Covers Rust, C, C++, C#, Java (and Kotlin), JavaScript, TypeScript, Python, Go, Shell
 //! (with Makefiles and Dockerfiles), PowerShell and SQL. Language quirks are flags on the
 //! spec rather than separate tokenizers: Rust raw strings, byte strings, lifetimes vs char
-//! literals and `#[attributes]`; Python string prefixes and triple quotes; C#'s
-//! `@"…"`/`$"…"`; `$variables` in shells; `@decorators`; C preprocessor lines.
+//! literals and `#[attributes]`; Python string prefixes and triple quotes; Java text blocks;
+//! C++ raw strings; C#'s `@"…"`/`$"…"` and `"""` raw strings; JS/TS regex literals;
+//! `$variables`, escapes outside quotes and heredocs in shells; PowerShell's backtick escape
+//! and here-strings; `@decorators`; C preprocessor lines.
 //!
 //! [`tokenize`] takes the [`LineState`] the line above left and returns the one this line
-//! leaves: block comments (nested in Rust), Rust strings and raw strings, Python triple
-//! quotes, template literals and Go raw strings, C# verbatim strings and shell quotes carry
-//! on to the next line. Without that context (`guess`, the stateless `highlight_line`), a line
-//! whose trimmed start is `*` or `*/` is taken for a block-comment continuation instead.
+//! leaves: block comments (nested in Rust), Rust strings, raw strings and attribute strings,
+//! Python triple quotes, Java text blocks, C++ and C# raw strings, template literals and Go
+//! raw strings, C# verbatim strings, shell quotes and heredocs, and PowerShell here-strings
+//! carry on to the next line. Without that context (`guess`, the stateless `highlight_line`),
+//! a line whose trimmed start is `*` or `*/` is taken for a block-comment continuation
+//! instead.
+//!
+//! Layout: this file holds [`Spec`] and the tokenizer loop; `clike/specs.rs` the table of
+//! every language; `clike/literals.rs` the literals with more than a quote and a close (Rust,
+//! Python, C++, C#, regex); `clike/shell.rs` the shell and PowerShell pieces.
 
-use super::keywords::*;
-use super::state::{open_comment, open_string, quote_str, resume, LineState, RAW_CLOSES};
+mod literals;
+mod shell;
+mod specs;
+
+use super::state::{open_comment, open_string, quote_str, resume, LineState};
 use super::{
-    at_word_start, char_at, char_end, ident_end, indent_end, is_ident_start, number_end,
-    string_end, Spans, TokenKind,
+    at_word_start, char_at, char_end, ident_end, indent_end, is_ident_start, number_end, Spans,
+    TokenKind,
 };
 use crate::language::Language;
 
@@ -29,19 +40,30 @@ pub(super) struct Spec {
     block_comment: Option<(&'static str, &'static str)>,
     /// Block comments nest (Rust).
     nested_comments: bool,
-    /// Quote bytes whose strings honour backslash escapes.
+    /// Quote bytes whose strings honour escapes (`string_escape`).
     quotes: &'static [u8],
     /// Quote bytes whose strings are raw (Go backticks, shell and SQL single quotes).
     raw_quotes: &'static [u8],
     /// Quote bytes whose strings may run on past the line end (Rust `"`, JS template
     /// literals, Go raw strings, shell quotes).
     multiline_quotes: &'static [u8],
-    /// `"""` and `'''` strings (Python).
-    triple_quotes: bool,
+    /// The escape byte inside `quotes` strings: `\` (PowerShell: `` ` ``).
+    string_escape: u8,
+    /// The escape byte outside strings, which makes the next char plain (shell `\'`,
+    /// PowerShell `` `" ``), so an escaped quote opens no string.
+    code_escape: Option<u8>,
+    /// Triple-quoted strings that may span lines: `"""` and `'''` (Python), `"""` (Java).
+    triple_quotes: &'static [&'static str],
     /// Identifiers that prefix a string when a quote follows directly (Python `f`, `rb`, …).
     string_prefixes: &'static [&'static str],
     /// Sigils that prefix a string when a quote follows directly (C# `@` and `$`).
     string_sigils: &'static [u8],
+    /// C++ raw strings `R"delim( … )delim"` (and `u8R`, `LR`, `uR`, `UR`).
+    cpp_raw: bool,
+    /// C# raw strings: three or more `"`, closed by as many.
+    csharp_raw: bool,
+    /// A `/` where an operand is expected starts a regex literal (JS/TS).
+    regex: bool,
     keywords: &'static [&'static str],
     types: &'static [&'static str],
     /// Keywords and types match regardless of case (SQL, PowerShell).
@@ -59,173 +81,32 @@ pub(super) struct Spec {
     decorators: bool,
     /// `-eq`, `-and`, `-Path` after whitespace are operators/parameters (PowerShell).
     dash_words: bool,
-    /// A line comment must start a word (shell `#`, so `$#` and `a#b` are not comments).
+    /// A line comment must start a word (shell `#`, so `$#` and `a#b` are not comments, but
+    /// `foo;# x` is).
     comment_at_word_start: bool,
+    /// POSIX shell: heredocs (`<<EOF`) and `$'…'` strings.
+    posix_shell: bool,
+    /// PowerShell here-strings (`@"` … `"@`).
+    here_strings: bool,
     /// Rust: raw and byte strings, lifetimes, `#[attributes]`.
     rust: bool,
 }
 
-const BASE: Spec = Spec {
-    line_comments: &["//"],
-    block_comment: Some(("/*", "*/")),
-    nested_comments: false,
-    quotes: b"\"'",
-    raw_quotes: b"",
-    multiline_quotes: b"",
-    triple_quotes: false,
-    string_prefixes: &[],
-    string_sigils: b"",
-    keywords: &[],
-    types: &[],
-    case_insensitive: false,
-    capitalized_types: true,
-    doc_continuation: true,
-    preprocessor: false,
-    variables: false,
-    decorators: false,
-    dash_words: false,
-    comment_at_word_start: false,
-    rust: false,
-};
-
-const RUST: Spec = Spec {
-    quotes: b"\"",
-    nested_comments: true,
-    multiline_quotes: b"\"",
-    keywords: RUST_KEYWORDS,
-    types: RUST_TYPES,
-    rust: true,
-    ..BASE
-};
-
-const C: Spec = Spec {
-    keywords: C_KEYWORDS,
-    types: C_TYPES,
-    preprocessor: true,
-    ..BASE
-};
-
-const CPP: Spec = Spec {
-    keywords: CPP_KEYWORDS,
-    types: CPP_TYPES,
-    preprocessor: true,
-    ..BASE
-};
-
-const CSHARP: Spec = Spec {
-    keywords: CSHARP_KEYWORDS,
-    types: CSHARP_TYPES,
-    preprocessor: true,
-    string_sigils: b"@$",
-    ..BASE
-};
-
-const JAVA: Spec = Spec {
-    keywords: JAVA_KEYWORDS,
-    types: JAVA_TYPES,
-    decorators: true,
-    ..BASE
-};
-
-const JAVASCRIPT: Spec = Spec {
-    quotes: b"\"'`",
-    multiline_quotes: b"`",
-    keywords: JS_KEYWORDS,
-    decorators: true,
-    ..BASE
-};
-
-const TYPESCRIPT: Spec = Spec {
-    quotes: b"\"'`",
-    multiline_quotes: b"`",
-    keywords: TS_KEYWORDS,
-    types: TS_TYPES,
-    decorators: true,
-    ..BASE
-};
-
-const PYTHON: Spec = Spec {
-    line_comments: &["#"],
-    block_comment: None,
-    triple_quotes: true,
-    string_prefixes: &[
-        "r", "u", "b", "f", "br", "rb", "fr", "rf", "R", "U", "B", "F", "Br", "bR", "BR", "Rb",
-        "rB", "RB", "Fr", "fR", "FR", "Rf", "rF", "RF",
-    ],
-    keywords: PYTHON_KEYWORDS,
-    types: PYTHON_TYPES,
-    doc_continuation: false,
-    decorators: true,
-    ..BASE
-};
-
-const GO: Spec = Spec {
-    raw_quotes: b"`",
-    multiline_quotes: b"`",
-    keywords: GO_KEYWORDS,
-    types: GO_TYPES,
-    capitalized_types: false,
-    ..BASE
-};
-
-const SHELL: Spec = Spec {
-    line_comments: &["#"],
-    block_comment: None,
-    quotes: b"\"`",
-    raw_quotes: b"'",
-    multiline_quotes: b"\"'`",
-    keywords: SHELL_KEYWORDS,
-    capitalized_types: false,
-    doc_continuation: false,
-    variables: true,
-    comment_at_word_start: true,
-    ..BASE
-};
-
-const POWERSHELL: Spec = Spec {
-    line_comments: &["#"],
-    block_comment: Some(("<#", "#>")),
-    quotes: b"\"",
-    raw_quotes: b"'",
-    multiline_quotes: b"\"'",
-    keywords: POWERSHELL_KEYWORDS,
-    case_insensitive: true,
-    capitalized_types: false,
-    doc_continuation: false,
-    variables: true,
-    dash_words: true,
-    comment_at_word_start: true,
-    ..BASE
-};
-
-const SQL: Spec = Spec {
-    line_comments: &["--"],
-    quotes: b"",
-    raw_quotes: b"'\"`",
-    multiline_quotes: b"'",
-    keywords: SQL_KEYWORDS,
-    types: SQL_TYPES,
-    case_insensitive: true,
-    capitalized_types: false,
-    doc_continuation: false,
-    ..BASE
-};
-
 /// The spec for a code language, or `None` for languages with their own tokenizer.
 pub(super) fn spec_for(lang: Language) -> Option<&'static Spec> {
     Some(match lang {
-        Language::Rust => &RUST,
-        Language::C => &C,
-        Language::Cpp => &CPP,
-        Language::CSharp => &CSHARP,
-        Language::Java => &JAVA,
-        Language::JavaScript => &JAVASCRIPT,
-        Language::TypeScript => &TYPESCRIPT,
-        Language::Python => &PYTHON,
-        Language::Go => &GO,
-        Language::Shell => &SHELL,
-        Language::PowerShell => &POWERSHELL,
-        Language::Sql => &SQL,
+        Language::Rust => &specs::RUST,
+        Language::C => &specs::C,
+        Language::Cpp => &specs::CPP,
+        Language::CSharp => &specs::CSHARP,
+        Language::Java => &specs::JAVA,
+        Language::JavaScript => &specs::JAVASCRIPT,
+        Language::TypeScript => &specs::TYPESCRIPT,
+        Language::Python => &specs::PYTHON,
+        Language::Go => &specs::GO,
+        Language::Shell => &specs::SHELL,
+        Language::PowerShell => &specs::POWERSHELL,
+        Language::Sql => &specs::SQL,
         _ => return None,
     })
 }
@@ -239,11 +120,29 @@ pub(super) fn tokenize(
     guess: bool,
     out: &mut Spans,
 ) -> LineState {
-    let bytes = line.as_bytes();
-    let (mut i, state) = resume(line, state, out);
+    let (i, state) = resume(line, state, out);
     if state != LineState::Code {
         return state;
     }
+    // A heredoc opened on this line starts on the next one, once this line is done.
+    let mut heredoc = None;
+    match scan(spec, line, i, guess, &mut heredoc, out) {
+        LineState::Code => heredoc.unwrap_or(LineState::Code),
+        after => after,
+    }
+}
+
+/// Tokenize `line` from `i` in code; returns the state the line ends in, and sets `heredoc`
+/// to the state of the first heredoc the line opens.
+fn scan(
+    spec: &Spec,
+    line: &str,
+    mut i: usize,
+    guess: bool,
+    heredoc: &mut Option<LineState>,
+    out: &mut Spans,
+) -> LineState {
+    let bytes = line.as_bytes();
 
     // Doc-comment continuation: ` * text` or ` */` is inside a block comment.
     if guess && spec.doc_continuation {
@@ -284,13 +183,26 @@ pub(super) fn tokenize(
         }
     }
 
+    // A construct that may run on: `Code` once it closed on this line (keep going), anything
+    // else ends the line in that state.
+    macro_rules! carry {
+        ($found:expr) => {{
+            let (end, after) = $found;
+            if after != LineState::Code {
+                return after;
+            }
+            i = end;
+            continue;
+        }};
+    }
+
     while i < bytes.len() {
         let b = bytes[i];
         let rest = &line[i..];
 
         // Line comments.
         if spec.line_comments.iter().any(|p| rest.starts_with(p))
-            && (!spec.comment_at_word_start || i == 0 || bytes[i - 1].is_ascii_whitespace())
+            && (!spec.comment_at_word_start || shell::comment_may_start(line, i))
         {
             out.push(i, line.len(), TokenKind::Comment);
             return LineState::Code;
@@ -299,65 +211,113 @@ pub(super) fn tokenize(
         // Block comments, closing on this line or a later one.
         if let Some((open, close)) = spec.block_comment {
             if rest.starts_with(open) {
-                let (end, after) = open_comment(line, i, open, close, spec.nested_comments, out);
-                if after != LineState::Code {
-                    return after;
-                }
+                carry!(open_comment(
+                    line,
+                    i,
+                    open,
+                    close,
+                    spec.nested_comments,
+                    out
+                ));
+            }
+        }
+
+        // An escape outside quotes: the next char is plain (`it\'s`, `` `" ``).
+        if spec.code_escape == Some(b) {
+            i = char_end(line, (i + 1).min(line.len()));
+            continue;
+        }
+
+        // Shell heredocs: the body starts on the next line. `<<<` is a here-string.
+        if spec.posix_shell && rest.starts_with("<<") {
+            if rest.starts_with("<<<") {
+                i += 3;
+                continue;
+            }
+            if let Some((end, state)) = shell::heredoc(line, i) {
+                out.push(i, end, TokenKind::String);
+                heredoc.get_or_insert(state);
                 i = end;
                 continue;
             }
         }
 
+        // Bash `$'…'` strings take backslash escapes.
+        if spec.posix_shell && rest.starts_with("$'") {
+            carry!(shell::ansi_c_string(line, i, out));
+        }
+
+        // PowerShell here-strings: `@"` or `@'` ending the line.
+        if spec.here_strings && b == b'@' {
+            if let Some(state) = shell::here_string(line, i, out) {
+                return state;
+            }
+        }
+
         // Rust attributes: `#[derive(Debug)]`, `#![allow(...)]`.
         if spec.rust && b == b'#' && (rest.starts_with("#[") || rest.starts_with("#![")) {
-            let end = bracket_end(line, i);
-            out.push(i, end, TokenKind::Attribute);
-            i = end;
-            continue;
+            carry!(literals::rust_attribute(line, i, out));
         }
 
-        // Python triple-quoted strings.
-        if spec.triple_quotes && (rest.starts_with("\"\"\"") || rest.starts_with("'''")) {
-            let (end, after) = triple(line, i, true, out);
-            if after != LineState::Code {
-                return after;
+        // JS/TS regex literals, on one line.
+        if spec.regex && b == b'/' && literals::regex_allowed(line, i) {
+            if let Some(end) = literals::regex_end(line, i) {
+                out.push(i, end, TokenKind::String);
+                i = end;
+                continue;
             }
-            i = end;
-            continue;
         }
 
-        // C# `@"…"` (verbatim: no escapes, may span lines) / `$"…"`.
-        if spec.string_sigils.contains(&b) && bytes.get(i + 1) == Some(&b'"') {
-            let verbatim = b == b'@';
-            let (end, after) = open_string(line, i, i + 2, "\"", !verbatim, verbatim, out);
-            if after != LineState::Code {
-                return after;
+        // Triple-quoted strings (Python, Java text blocks).
+        if let Some(close) = spec.triple_quotes.iter().find(|t| rest.starts_with(**t)) {
+            carry!(open_string(
+                line,
+                i,
+                i + close.len(),
+                close,
+                Some(b'\\'),
+                true,
+                out
+            ));
+        }
+
+        // C# raw strings: `"""` … `"""`.
+        if spec.csharp_raw && rest.starts_with("\"\"\"") {
+            if let Some(found) = literals::csharp_raw(line, i, i, out) {
+                carry!(found);
             }
-            i = end;
-            continue;
+        }
+
+        // C# `@"…"` (verbatim: `""` escapes, may span lines) / `$"…"` / `$"""…"""`.
+        if spec.string_sigils.contains(&b) {
+            if let Some(found) = literals::sigil_string(spec, line, i, out) {
+                carry!(found);
+            }
         }
 
         // Rust lifetimes and char literals.
         if spec.rust && b == b'\'' {
-            let end = rust_quote(line, i, out);
-            i = end;
+            i = literals::rust_quote(line, i, out);
             continue;
         }
 
         if spec.quotes.contains(&b) || spec.raw_quotes.contains(&b) {
-            let escapes = !spec.raw_quotes.contains(&b);
+            let escape = (!spec.raw_quotes.contains(&b)).then_some(spec.string_escape);
             let multiline = spec.multiline_quotes.contains(&b);
-            let (end, after) = open_string(line, i, i + 1, quote_str(b), escapes, multiline, out);
-            if after != LineState::Code {
-                return after;
-            }
-            i = end;
-            continue;
+            carry!(open_string(
+                line,
+                i,
+                i + 1,
+                quote_str(b),
+                escape,
+                multiline,
+                out
+            ));
         }
 
         // Variables: `$name`, `${…}`, `$1`, `$(…)` (the `$` and the name only).
         if spec.variables && b == b'$' {
-            let end = variable_end(line, i);
+            let end = shell::variable_end(line, i);
             out.push(i, end, TokenKind::Variable);
             i = end.max(i + 1);
             continue;
@@ -404,12 +364,8 @@ pub(super) fn tokenize(
         if is_ident_start(c) {
             let end = ident_end(line, i);
             let word = &line[i..end];
-            if let Some((string_end, after)) = prefixed_string(spec, line, word, i, end, out) {
-                if after != LineState::Code {
-                    return after;
-                }
-                i = string_end;
-                continue;
+            if let Some(found) = literals::prefixed_string(spec, line, word, i, end, out) {
+                carry!(found);
             }
             if let Some(kind) = classify_word(spec, word) {
                 out.push(i, end, kind);
@@ -441,158 +397,5 @@ fn classify_word(spec: &Spec, word: &str) -> Option<TokenKind> {
         Some(TokenKind::Type)
     } else {
         None
-    }
-}
-
-/// A string that starts with an identifier prefix at `start`: Python `f"…"`/`rb'…'`, Rust
-/// `b"…"`, `b'x'`, `r"…"`, `r#"…"#`, `br"…"`, `c"…"`. Colours it and returns its end and the
-/// state it leaves.
-fn prefixed_string(
-    spec: &Spec,
-    line: &str,
-    word: &str,
-    start: usize,
-    word_end: usize,
-    out: &mut Spans,
-) -> Option<(usize, LineState)> {
-    let bytes = line.as_bytes();
-    let next = *bytes.get(word_end)?;
-    if spec.rust {
-        match word {
-            "r" | "br" | "cr" if next == b'"' || next == b'#' => {
-                let hashes = line[word_end..].bytes().take_while(|b| *b == b'#').count();
-                if bytes.get(word_end + hashes) != Some(&b'"') {
-                    return None;
-                }
-                let close = RAW_CLOSES[hashes.min(RAW_CLOSES.len() - 1)];
-                let body = word_end + hashes + 1;
-                return Some(open_string(line, start, body, close, false, true, out));
-            }
-            "b" | "c" if next == b'"' => {
-                return Some(open_string(
-                    line,
-                    start,
-                    word_end + 1,
-                    "\"",
-                    true,
-                    true,
-                    out,
-                ));
-            }
-            "b" if next == b'\'' => {
-                let end = string_end(line, word_end, b'\'', true);
-                out.push(start, end, TokenKind::String);
-                return Some((end, LineState::Code));
-            }
-            _ => return None,
-        }
-    }
-    if !spec.string_prefixes.contains(&word) {
-        return None;
-    }
-    let rest = &line[word_end..];
-    let raw = word.contains(['r', 'R']);
-    if spec.triple_quotes && (rest.starts_with("\"\"\"") || rest.starts_with("'''")) {
-        let close = if rest.starts_with('"') {
-            "\"\"\""
-        } else {
-            "'''"
-        };
-        return Some(open_string(
-            line,
-            start,
-            word_end + 3,
-            close,
-            !raw,
-            true,
-            out,
-        ));
-    }
-    if spec.quotes.contains(&next) {
-        let end = string_end(line, word_end, next, !raw);
-        out.push(start, end, TokenKind::String);
-        return Some((end, LineState::Code));
-    }
-    None
-}
-
-/// A `"""`/`'''` string opening at `i`, which may run on over later lines.
-fn triple(line: &str, i: usize, escapes: bool, out: &mut Spans) -> (usize, LineState) {
-    let close = if line[i..].starts_with('"') {
-        "\"\"\""
-    } else {
-        "'''"
-    };
-    open_string(line, i, i + 3, close, escapes, true, out)
-}
-
-/// Rust `'`: a char literal (`'a'`, `'\n'`, `'\u{1F600}'`) is a string; `'a` without a closing
-/// quote is a lifetime or label, coloured as a type. Returns where to continue.
-fn rust_quote(line: &str, i: usize, out: &mut Spans) -> usize {
-    let bytes = line.as_bytes();
-    if bytes.get(i + 1) == Some(&b'\\') {
-        let end = string_end(line, i, b'\'', true);
-        out.push(i, end, TokenKind::String);
-        return end;
-    }
-    let Some(c) = char_at(line, i + 1) else {
-        return line.len();
-    };
-    let after = i + 1 + c.len_utf8();
-    if bytes.get(after) == Some(&b'\'') {
-        out.push(i, after + 1, TokenKind::String);
-        return after + 1;
-    }
-    if is_ident_start(c) {
-        let end = ident_end(line, i + 1);
-        out.push(i, end, TokenKind::Type);
-        return end;
-    }
-    i + 1
-}
-
-/// The end of `#[ … ]`: the bracket that balances the first `[`, or the line end.
-fn bracket_end(line: &str, i: usize) -> usize {
-    let mut depth = 0usize;
-    let bytes = line.as_bytes();
-    let mut j = i;
-    while j < bytes.len() {
-        match bytes[j] {
-            b'[' => depth += 1,
-            b']' => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    return j + 1;
-                }
-            }
-            b'"' => {
-                j = string_end(line, j, b'"', true);
-                continue;
-            }
-            _ => {}
-        }
-        j = char_end(line, j);
-    }
-    line.len()
-}
-
-/// The end of a `$` variable starting at `i`: `${…}`, `$(…)` (just `$(` is coloured, its
-/// contents are tokenized normally), `$name`, `$1`, `$@`, `$?`, `$$`, `$#`.
-fn variable_end(line: &str, i: usize) -> usize {
-    let bytes = line.as_bytes();
-    match bytes.get(i + 1) {
-        Some(b'{') => line[i..].find('}').map_or(line.len(), |p| i + p + 1),
-        Some(b'(') => i + 2,
-        Some(b) if b.is_ascii_digit() || b"@?$#*!-".contains(b) => i + 2,
-        Some(_) => {
-            let end = ident_end(line, i + 1);
-            // PowerShell scopes: `$env:PATH`, `$script:x`.
-            if bytes.get(end) == Some(&b':') && char_at(line, end + 1).is_some_and(is_ident_start) {
-                ident_end(line, end + 1)
-            } else {
-                end
-            }
-        }
-        None => i + 1,
     }
 }

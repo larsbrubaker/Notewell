@@ -226,7 +226,8 @@ pub(super) fn toml(line: &str, state: LineState, out: &mut Spans) -> LineState {
             // Basic `"""` strings take escapes; literal `'''` strings do not.
             let basic = b == b'"';
             let close = if basic { "\"\"\"" } else { "'''" };
-            let (end, after) = open_string(line, i, i + 3, close, basic, true, out);
+            let (end, after) =
+                open_string(line, i, i + 3, close, basic.then_some(b'\\'), true, out);
             if after != LineState::Code {
                 return after;
             }
