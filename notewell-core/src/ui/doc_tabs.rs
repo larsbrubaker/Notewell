@@ -7,14 +7,16 @@
 //! module header in agg-gui). This adapter only describes the workspace's documents as tabs, read
 //! live on every layout and paint, and turns what the user did back into `AppState` actions:
 //! activate, close, pin (double click), move (drag or keys), new, and the right-click menu,
-//! whose entries and actions stay Notewell's (`doc_tabs_menu.rs`).
+//! whose entries and actions stay Notewell's (`doc_tabs_menu.rs`). Each tab's id is its
+//! document's [`DocId`], and every event acts on the document with that id wherever it is
+//! now, never on whatever happens to sit at the event's index.
 
 use std::sync::Arc;
 
 use agg_gui::{DocumentTab, DocumentTabs, DocumentTabsEvent, Widget};
 
 use super::doc_tabs_menu;
-use super::state::{doc_id, AppState};
+use super::state::{doc_id, index_of, AppState, DocId};
 
 /// Height of the strip; the sidebar's header matches it.
 pub const TAB_STRIP_HEIGHT: f64 = 32.0;
@@ -50,7 +52,7 @@ pub fn tabs_of(state: &AppState) -> Vec<DocumentTab> {
                 Some(p) => p.display().to_string(),
                 None => title.clone(),
             };
-            DocumentTab::new(doc_id(doc) as u64, title)
+            DocumentTab::new(doc_id(doc), title)
                 .with_tooltip(tooltip)
                 .active(Some(i) == active)
                 .dirty(doc.is_dirty())
@@ -61,14 +63,25 @@ pub fn tabs_of(state: &AppState) -> Vec<DocumentTab> {
 }
 
 fn on_event(state: &AppState, event: DocumentTabsEvent) {
-    match event {
-        DocumentTabsEvent::Activate(index) => state.activate(index),
-        DocumentTabsEvent::Close(index) => state.close_tab(index),
-        DocumentTabsEvent::Pin(index) => state.pin(index),
-        DocumentTabsEvent::Reorder { from, to } => state.move_tab(from, to),
-        DocumentTabsEvent::New => state.new_tab(),
-        DocumentTabsEvent::MenuAction { index, action, .. } => {
-            doc_tabs_menu::run(state, index, &action)
-        }
+    if let DocumentTabsEvent::New = event {
+        state.new_tab();
+        return;
     }
+    // Every other event names its document; act where that document is now.
+    let Some(index) = event.tab().and_then(|(_, id)| index_now(state, id)) else {
+        return;
+    };
+    match event {
+        DocumentTabsEvent::Activate { .. } => state.activate(index),
+        DocumentTabsEvent::Close { .. } => state.close_tab(index),
+        DocumentTabsEvent::Pin { .. } => state.pin(index),
+        DocumentTabsEvent::Reorder { to, .. } => state.move_tab(index, to),
+        DocumentTabsEvent::MenuAction { action, .. } => doc_tabs_menu::run(state, index, &action),
+        DocumentTabsEvent::New => {}
+    }
+}
+
+/// The current index of the document `id`, if it is still open.
+fn index_now(state: &AppState, id: DocId) -> Option<usize> {
+    index_of(&state.workspace().borrow(), id)
 }

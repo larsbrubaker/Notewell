@@ -29,6 +29,7 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use agg_gui::TextEditState;
 
@@ -123,8 +124,13 @@ impl From<io::Error> for SaveError {
     }
 }
 
+/// The next [`Document::id`]: ids count up for the life of the process and are never reused.
+static NEXT_DOCUMENT_ID: AtomicU64 = AtomicU64::new(1);
+
 /// One open document (a tab).
 pub struct Document {
+    /// Identity while open (see [`id`](Self::id)).
+    id: u64,
     path: Option<PathBuf>,
     name: String,
     edit: Rc<RefCell<TextEditState>>,
@@ -280,6 +286,7 @@ impl Document {
             epoch: 0,
         };
         Document {
+            id: NEXT_DOCUMENT_ID.fetch_add(1, Ordering::Relaxed),
             path,
             name,
             edit: Rc::new(RefCell::new(edit)),
@@ -302,6 +309,12 @@ impl Document {
             markdown_view: MarkdownView::default(),
             preview: false,
         }
+    }
+
+    /// This document's identity: unique among every document made in this process, so it
+    /// survives the tab moving and is never handed to another document after this one closes.
+    pub fn id(&self) -> u64 {
+        self.id
     }
 
     /// The file this document saves to (`None` until an untitled document is saved).

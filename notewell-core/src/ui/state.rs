@@ -35,13 +35,13 @@ use crate::fonts::Fonts;
 use crate::platform::Platform;
 use crate::workspace::{CloseOutcome, SaveOutcome, Workspace};
 
-/// A document's identity while it is open: the address of its shared edit buffer, which no
-/// other open document shares and which survives the tab moving.
-pub type DocId = usize;
+/// A document's identity while it is open: [`Document::id`], which survives the tab moving and
+/// is never reused for a later document (an address could be, once the first one is freed).
+pub type DocId = u64;
 
 /// The identity of `doc` (see [`DocId`]).
 pub fn doc_id(doc: &Document) -> DocId {
-    Rc::as_ptr(&doc.edit_state()) as usize
+    doc.id()
 }
 
 /// The cells only the UI needs.

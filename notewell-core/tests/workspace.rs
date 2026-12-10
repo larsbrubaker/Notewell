@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
+use notewell_core::document::Document;
 use notewell_core::encoding::LineEnding;
 use notewell_core::platform::{MemoryPlatform, Platform};
 use notewell_core::samples::{demo_path, demo_platform, DEMO_ROOT, SAMPLE_FILES};
@@ -549,4 +550,16 @@ fn save_as_onto_a_file_open_in_another_tab() {
     assert!(err.to_string().contains("open in another tab"));
     assert_eq!(names(&ws), ["a.txt", "b.rs"]);
     assert_eq!(platform.file("/proj/a.txt").expect("a"), b"alpha\n");
+}
+
+#[test]
+fn document_ids_are_unique_and_never_reused() {
+    let first = Document::new_untitled(1);
+    let id = first.id();
+    drop(first);
+    // A new document may well get the freed buffer's address; it never gets the old id.
+    let second = Document::new_untitled(2);
+    assert_ne!(second.id(), id);
+    let third = Document::new_untitled(3);
+    assert_ne!(third.id(), second.id());
 }
