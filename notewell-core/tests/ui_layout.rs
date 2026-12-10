@@ -11,12 +11,12 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use agg_gui::DocumentTabs;
 use agg_gui::{
     find_widget_by_id, find_widget_by_type, find_widget_screen_rect, App, Framebuffer, GfxCtx,
     Modifiers, MouseButton, Rect, Size, Splitter, ThemePreference,
 };
 use notewell_core::samples::{demo_path, demo_platform, DEMO_ROOT};
-use notewell_core::ui::doc_tabs::DocTabs;
 use notewell_core::ui::folder_tree::HEADER_HEIGHT;
 use notewell_core::ui::toolbar::{sidebar_icon_rect, SIDEBAR_ICON};
 use notewell_core::{build_app, install_theme_and_fonts, AppState, Platform, Workspace};
@@ -122,9 +122,9 @@ impl Harness {
     }
 
     fn first_tab_rect(&self) -> Rect {
-        let tabs = find_widget_by_type(self.app.root(), "DocTabs")
+        let tabs = find_widget_by_type(self.app.root(), "DocumentTabs")
             .and_then(|w| w.as_any())
-            .and_then(|a| a.downcast_ref::<DocTabs>())
+            .and_then(|a| a.downcast_ref::<DocumentTabs>())
             .expect("the tab strip");
         let local = tabs.tab_rect(0).expect("a tab is open");
         let strip = self.rect("doc-tabs");

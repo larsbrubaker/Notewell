@@ -9,12 +9,12 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use agg_gui::DocumentTabs;
 use agg_gui::{
     find_widget_by_type, find_widget_screen_rect, App, Framebuffer, GfxCtx, Key, Modifiers,
     MouseButton, Point, Rect, Size, TextArea, ThemePreference, Widget,
 };
 use notewell_core::samples::{demo_path, demo_platform, DEMO_ROOT};
-use notewell_core::ui::doc_tabs::DocTabs;
 use notewell_core::ui::folder_tree::FolderTree;
 use notewell_core::{
     build_app, install_theme_and_fonts, AppState, MarkdownView, MemoryPlatform, Platform, Workspace,
@@ -108,10 +108,10 @@ impl Harness {
         )
     }
 
-    fn tabs(&self) -> &DocTabs {
-        find_widget_by_type(self.app.root(), "DocTabs")
+    fn tabs(&self) -> &DocumentTabs {
+        find_widget_by_type(self.app.root(), "DocumentTabs")
             .and_then(|w| w.as_any())
-            .and_then(|a| a.downcast_ref::<DocTabs>())
+            .and_then(|a| a.downcast_ref::<DocumentTabs>())
             .expect("the tab strip")
     }
 

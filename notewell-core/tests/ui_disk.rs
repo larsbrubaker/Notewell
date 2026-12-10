@@ -10,10 +10,10 @@
 mod common;
 
 use agg_gui::clock;
+use agg_gui::DocumentTabs;
 use common::{Harness, DESKTOP, NARROW};
 use notewell_core::samples::demo_platform;
 use notewell_core::ui::disk_state::{DiskQuestion, DISK_POLL};
-use notewell_core::ui::doc_tabs::DocTabs;
 use notewell_core::{DiskState, MemoryPlatform, Platform};
 use std::path::Path;
 
@@ -303,7 +303,7 @@ fn a_deleted_file_gets_its_banner_and_save_recreates_it() {
     assert_eq!(disk_state(&h), DiskState::Deleted);
     assert!(h.has("disk-keep-open") && h.has("disk-close"));
     assert_eq!(
-        h.widget::<DocTabs>("DocTabs").missing_marks(),
+        missing_marks(&h),
         vec![true],
         "the tab shows the file is missing"
     );
@@ -313,7 +313,7 @@ fn a_deleted_file_gets_its_banner_and_save_recreates_it() {
     assert_eq!(disk_state(&h), DiskState::DeletedKept);
     assert!(!h.has("disk-banner"));
     assert!(is_dirty(&h), "the tab needs saving now");
-    assert_eq!(h.widget::<DocTabs>("DocTabs").missing_marks(), vec![true]);
+    assert_eq!(missing_marks(&h), vec![true]);
     assert!(
         !h.state.check_disk_now(),
         "no new banner while it stays gone"
@@ -332,7 +332,16 @@ fn a_deleted_file_gets_its_banner_and_save_recreates_it() {
     );
     assert_eq!(disk_state(&h), DiskState::InSync);
     assert!(!is_dirty(&h));
-    assert_eq!(h.widget::<DocTabs>("DocTabs").missing_marks(), vec![false]);
+    assert_eq!(missing_marks(&h), vec![false]);
+}
+
+/// Which tabs are drawn as missing on disk (struck through), left to right.
+fn missing_marks(h: &Harness) -> Vec<bool> {
+    h.widget::<DocumentTabs>("DocumentTabs")
+        .tabs()
+        .iter()
+        .map(|t| t.missing)
+        .collect()
 }
 
 #[test]

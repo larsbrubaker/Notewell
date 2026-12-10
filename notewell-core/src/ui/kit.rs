@@ -3,8 +3,8 @@
 //! width), and a rectangle hit test.
 //!
 //! Layout stays stock agg-gui (`FlexColumn`, `FlexRow`, `Splitter`, `ScrollView`); the
-//! custom widgets here are the ones agg-gui has no stock widget for (document tabs, the
-//! folder tree, the status bar, the line-number gutter).
+//! custom widgets here are the ones agg-gui has no stock widget for (the folder tree, the
+//! status bar, the line-number gutter).
 
 use std::sync::Arc;
 
@@ -134,14 +134,11 @@ pub fn fill_rect(ctx: &mut dyn DrawCtx, rect: Rect, color: Color) {
     ctx.fill();
 }
 
-/// The editor's background: the deepest tone on dark, white on light. The active tab and the
-/// empty-workspace hint share it so they read as one surface with the editor.
+/// The editor's background: the deepest tone on dark, white on light. It is agg-gui's
+/// `document_surface`, the colour `DocumentTabs` gives the active tab, so the tab, the editor and
+/// the empty-workspace hint read as one surface.
 pub fn editor_bg(v: &Visuals) -> Color {
-    if v.is_dark() {
-        v.bg_color
-    } else {
-        v.widget_bg
-    }
+    agg_gui::widgets::document_tabs::document_surface(v)
 }
 
 /// The chrome around the editor (toolbar, tab strip, status bar).

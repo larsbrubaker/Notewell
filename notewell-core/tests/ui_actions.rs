@@ -6,12 +6,12 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use agg_gui::DocumentTabs;
 use agg_gui::{
     find_widget_by_type, find_widget_screen_rect, App, Framebuffer, GfxCtx, Key, Modifiers,
     MouseButton, Size, ThemePreference, Widget,
 };
 use notewell_core::samples::{demo_path, demo_platform, DEMO_ROOT};
-use notewell_core::ui::doc_tabs::DocTabs;
 use notewell_core::ui::handle_shortcut;
 use notewell_core::{
     build_app, install_theme_and_fonts, AppState, MemoryPlatform, Platform, Workspace,
@@ -245,9 +245,9 @@ fn a_right_click_opens_the_tab_menu_and_a_click_away_closes_it() {
     }
     let strip = find_widget_screen_rect(app.root(), "doc-tabs").expect("tab strip");
     let tabs = |app: &App| -> bool {
-        find_widget_by_type(app.root(), "DocTabs")
+        find_widget_by_type(app.root(), "DocumentTabs")
             .and_then(|w| w.as_any())
-            .and_then(|a| a.downcast_ref::<DocTabs>())
+            .and_then(|a| a.downcast_ref::<DocumentTabs>())
             .expect("tab strip")
             .has_active_modal()
     };

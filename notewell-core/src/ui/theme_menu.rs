@@ -3,7 +3,7 @@
 //!
 //! [`ThemeMenuButton`] wraps the toolbar's ordinary icon `Button` (a moon while the resolved
 //! theme is dark, a sun while light; tooltip "Theme") and hosts agg-gui's `PopupMenu` the way
-//! `menu/widget/popup_local.rs` describes, like the tab strip's menu (`doc_tabs_menu.rs`):
+//! `menu/widget/popup_local.rs` describes, like agg-gui's `DocumentTabs` hosts the tab menu:
 //! the button's click asks for the menu, the next layout opens it hanging from the button's
 //! lower-left corner, events reach it while it is open (the host answers `has_active_modal`
 //! and `hit_test_global_overlay`), and it paints from the global overlay. Choosing a row calls

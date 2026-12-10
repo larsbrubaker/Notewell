@@ -6,7 +6,8 @@
 //!    `Splitter`, or the editor column alone (the full width) while the sidebar is hidden or
 //!    there is no folder. As in VS Code the sidebar runs from under the toolbar down to the
 //!    status bar, and the tabs sit beside it rather than above it. The editor column is
-//!    [`doc_tabs`] (the document tab strip, with [`doc_tabs_menu`], its right-click menu), then,
+//!    [`doc_tabs`] (agg-gui's `DocumentTabs` strip on the workspace, with [`doc_tabs_menu`], its
+//!    right-click menu), then,
 //!    while find is open, the [`find_bar`], then, while the file changed or vanished on disk,
 //!    the [`disk_banner`], then the editor area ([`editor`], with [`gutter`] and [`rendered`],
 //!    [`doc_images`] serving the Markdown views' pictures by [`image_paths`]' rules, inside
@@ -146,9 +147,7 @@ fn build_editor_column(state: &AppState) -> Box<dyn Widget> {
             .with_gap(0.0)
             .with_h_anchor(HAnchor::STRETCH)
             .with_v_anchor(VAnchor::STRETCH)
-            .add(Box::new(
-                doc_tabs::DocTabs::new(state.clone()).with_name("doc-tabs"),
-            ))
+            .add(Box::new(doc_tabs::build_doc_tabs(state)))
             .add(find_bar::build_find_bar(state))
             .add(disk_banner::build_disk_banner(state))
             .add_flex(editor::build_editor_area(state), 1.0),
