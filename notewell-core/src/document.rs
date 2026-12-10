@@ -3,7 +3,9 @@
 //! The text lives in an `Rc<RefCell<TextEditState>>`, the buffer `agg_gui::TextArea` edits
 //! (step B binds it with `TextArea::with_edit_state`), so the document and the editor share it
 //! without copying, and beside it a `TextAreaHistory` (`with_history`) with the editor's undo
-//! steps and scroll position, so both survive a tab switch. Alongside them the document keeps what saving needs (CLAUDE.md, "Never lose
+//! steps and scroll position, so both survive a tab switch. A write to the buffer from outside
+//! the editor (Replace, the rendered Markdown view) becomes an undo step of its own; a reload
+//! and restored session text are where undo stops (`set_text_as_baseline`, the history cleared). Alongside them the document keeps what saving needs (CLAUDE.md, "Never lose
 //! or rewrite a user's file"):
 //!
 //! - the encoding and line ending detected by `encoding::decode`, so an unedited save writes
@@ -250,7 +252,7 @@ impl Document {
         doc.encoding = encoding;
         doc.line_ending = line_ending;
         doc.format_changed = missing_file;
-        doc.set_text(text);
+        doc.set_text_as_baseline(text);
         doc
     }
 
@@ -350,10 +352,18 @@ impl Document {
     }
 
     /// Replace the whole text (caret to the start), bumping the buffer's epoch. Counts as an
-    /// outside edit ([`outside_edit_count`](Self::outside_edit_count)).
+    /// outside edit ([`outside_edit_count`](Self::outside_edit_count)), and is one undo step in
+    /// the editor (Replace All), which records it the next time it edits, undoes or redoes.
     pub fn set_text(&mut self, text: String) {
         self.replace_text(text);
         self.note_outside_edit();
+    }
+
+    /// [`set_text`](Self::set_text) as where undo stops: for text the document starts from
+    /// (unsaved text a session restores), which undo must not take back.
+    pub(crate) fn set_text_as_baseline(&mut self, text: String) {
+        self.set_text(text);
+        self.history.clear();
     }
 
     /// [`set_text`](Self::set_text) for the rendered Markdown view writing back an edit made

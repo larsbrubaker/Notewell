@@ -3,7 +3,9 @@
 //! (`document.rs`), and the editor area builds its `TextArea` on it (`ui/editor.rs`), so
 //! switching to another tab and back, which rebuilds the editor, loses neither. A reload from
 //! disk forgets the steps, so undo never leads back into the text it replaced, and the
-//! Markdown Split view's source editor shares the Source view's history.
+//! Markdown Split view's source editor shares the Source view's history. An edit made outside
+//! the editor (in the rendered Markdown view, by Replace or Replace All) is one undo step of its
+//! own, which redo re-applies.
 
 mod common;
 
@@ -122,4 +124,103 @@ fn the_split_view_source_editor_shares_the_source_view_history() {
     );
     h.command_key(Key::Char('z'), false);
     assert_eq!(h.active_text(), original);
+}
+
+/// The command key with `ch`, as the shells send it.
+fn command_char(h: &mut Harness, ch: char, shift: bool) {
+    h.command_key(Key::Char(ch), shift);
+}
+
+#[test]
+fn an_edit_in_the_rendered_view_is_one_undo_step_in_the_source_view() {
+    let mut h = Harness::new(DESKTOP);
+    h.state.open_paths(&[demo_path("CLAUDE.md")]);
+    h.state.set_markdown_view(MarkdownView::Source);
+    h.settle();
+    let original = h.active_text();
+    type_text(&mut h, "q");
+    let typed = h.active_text();
+
+    h.state.set_markdown_view(MarkdownView::Rendered);
+    h.settle();
+    h.click_at(900.0, 300.0, agg_gui::MouseButton::Left);
+    type_text(&mut h, "Z");
+    let rendered = h.active_text();
+    assert_ne!(rendered, typed, "the rendered edit is written back");
+
+    h.state.set_markdown_view(MarkdownView::Source);
+    h.settle();
+    assert_eq!(h.active_text(), rendered);
+    command_char(&mut h, 'z', false);
+    assert_eq!(
+        h.active_text(),
+        typed,
+        "undo takes back the rendered edit alone"
+    );
+    command_char(&mut h, 'z', false);
+    assert_eq!(h.active_text(), original, "then the typing");
+    command_char(&mut h, 'z', true);
+    command_char(&mut h, 'z', true);
+    assert_eq!(
+        h.active_text(),
+        rendered,
+        "redo reaches the rendered edit again"
+    );
+}
+
+/// Replace the first `query` match (or all of them) through the find bar, then give the
+/// editor the keyboard back.
+fn replace(h: &mut Harness, query: &str, replacement: &str, all: bool) {
+    h.state.open_find(true);
+    *h.state.find_query_cell().borrow_mut() = query.to_owned();
+    h.state.find_query_changed();
+    *h.state.find_replacement_cell().borrow_mut() = replacement.to_owned();
+    h.settle();
+    if all {
+        h.state.replace_all();
+    } else {
+        h.state.replace_current();
+    }
+    h.settle();
+    h.state.close_find();
+    h.settle();
+    assert_eq!(h.app.focused_widget_type_name(), Some("TextArea"));
+}
+
+#[test]
+fn replace_is_an_undo_step_and_redo_reapplies_it() {
+    let mut h = two_tabs();
+    let original = h.active_text();
+    replace(&mut h, "Workspace", "Wurkspace", false);
+    let replaced = h.active_text();
+    assert_ne!(replaced, original);
+    command_char(&mut h, 'z', false);
+    assert_eq!(
+        h.active_text(),
+        original,
+        "undo restores the text before the replace"
+    );
+    command_char(&mut h, 'y', false);
+    assert_eq!(h.active_text(), replaced, "Ctrl+Y re-applies it");
+}
+
+#[test]
+fn replace_all_is_one_undo_step_and_redo_reapplies_it() {
+    let mut h = two_tabs();
+    type_text(&mut h, "k");
+    let before = h.active_text();
+    replace(&mut h, "Workspace", "Wurkspace", true);
+    let replaced = h.active_text();
+    assert!(!replaced.contains("Workspace"));
+    command_char(&mut h, 'z', false);
+    assert_eq!(
+        h.active_text(),
+        before,
+        "one undo takes back every replacement"
+    );
+    command_char(&mut h, 'y', false);
+    assert_eq!(h.active_text(), replaced);
+    command_char(&mut h, 'z', false);
+    command_char(&mut h, 'z', false);
+    assert_eq!(h.active_text().len(), before.len() - 1, "then the typing");
 }

@@ -563,3 +563,23 @@ fn document_ids_are_unique_and_never_reused() {
     let third = Document::new_untitled(3);
     assert_ne!(third.id(), second.id());
 }
+
+/// Restored unsaved text is where undo stops, as text opened from a file is: undo never empties
+/// the tab or brings back the file's text over the edits the session kept.
+#[test]
+fn restored_unsaved_text_is_where_undo_stops() {
+    let platform = tree();
+    let in_place = r#"{"version": 1, "tabs": [{"path": "/proj/a.txt",
+        "unsaved_text": "old session edits\n", "line_ending": "Lf"}]}"#;
+    let back = Workspace::restore(&platform, in_place);
+    let a = back.document(0).expect("a");
+    assert_eq!(a.text(), "old session edits\n");
+    assert!(!a.history().can_undo(), "restored in place");
+
+    let missing = r#"{"version": 1, "tabs": [{"path": "/proj/gone.txt",
+        "unsaved_text": "kept\n", "line_ending": "Lf"}]}"#;
+    let back = Workspace::restore(&platform, missing);
+    let gone = back.document(0).expect("gone");
+    assert_eq!(gone.text(), "kept\n");
+    assert!(!gone.history().can_undo(), "restored for a missing file");
+}

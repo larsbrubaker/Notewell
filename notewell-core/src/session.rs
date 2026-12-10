@@ -262,7 +262,7 @@ fn restore_tab(platform: &dyn Platform, tab: SessionTab, default: LineEnding) ->
                         ));
                     }
                     Some(text) => {
-                        doc.set_text(text);
+                        doc.set_text_as_baseline(text);
                         doc.set_encoding(tab.encoding);
                         doc.set_line_ending(tab.line_ending);
                         restored.documents.push(doc);
