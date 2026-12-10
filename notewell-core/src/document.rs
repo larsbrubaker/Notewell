@@ -2,7 +2,8 @@
 //!
 //! The text lives in an `Rc<RefCell<TextEditState>>`, the buffer `agg_gui::TextArea` edits
 //! (step B binds it with `TextArea::with_edit_state`), so the document and the editor share it
-//! without copying. Alongside it the document keeps what saving needs (CLAUDE.md, "Never lose
+//! without copying, and beside it a `TextAreaHistory` (`with_history`) with the editor's undo
+//! steps and scroll position, so both survive a tab switch. Alongside them the document keeps what saving needs (CLAUDE.md, "Never lose
 //! or rewrite a user's file"):
 //!
 //! - the encoding and line ending detected by `encoding::decode`, so an unedited save writes
@@ -31,7 +32,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use agg_gui::TextEditState;
+use agg_gui::{TextAreaHistory, TextEditState};
 
 use crate::encoding::{self, LineEnding, TextEncoding};
 use crate::fingerprint::Fingerprint;
@@ -134,6 +135,8 @@ pub struct Document {
     path: Option<PathBuf>,
     name: String,
     edit: Rc<RefCell<TextEditState>>,
+    /// The editor's undo steps and scroll position, bound to `edit`.
+    history: TextAreaHistory,
     saved_text: String,
     encoding: TextEncoding,
     line_ending: LineEnding,
@@ -285,11 +288,13 @@ impl Document {
             anchor: 0,
             epoch: 0,
         };
+        let edit = Rc::new(RefCell::new(edit));
         Document {
             id: NEXT_DOCUMENT_ID.fetch_add(1, Ordering::Relaxed),
             path,
             name,
-            edit: Rc::new(RefCell::new(edit)),
+            history: TextAreaHistory::new(Rc::clone(&edit)),
+            edit,
             saved_text: text,
             encoding: TextEncoding::Utf8,
             line_ending: LineEnding::platform_default(),
@@ -330,6 +335,11 @@ impl Document {
     /// The shared editing buffer (for `TextArea::with_edit_state`).
     pub fn edit_state(&self) -> Rc<RefCell<TextEditState>> {
         Rc::clone(&self.edit)
+    }
+
+    /// The editor's undo history and scroll position (for `TextArea::with_history`).
+    pub fn history(&self) -> TextAreaHistory {
+        self.history.clone()
     }
 
     /// A copy of the current text.
@@ -475,9 +485,10 @@ impl Document {
 
     /// Replace the document with the file's new `bytes` (a reload from disk), the way opening
     /// reads them: encoding, line endings and read-only state are detected afresh, unsaved
-    /// edits are dropped, and the document is clean and in sync. The edit buffer stays the same
-    /// one (so the editor showing it keeps its scroll position), with the caret and selection
-    /// clamped into the new text. The language, Markdown view and preview mark are kept.
+    /// edits and their undo steps are dropped, and the document is clean and in sync. The edit
+    /// buffer stays the same one (so the editor showing it keeps its scroll position), with the
+    /// caret and selection clamped into the new text. The language, Markdown view and preview
+    /// mark are kept.
     pub fn reload_from_bytes(
         &mut self,
         bytes: Vec<u8>,
@@ -496,6 +507,8 @@ impl Document {
             st.anchor = clamp_to_char(&st.text, anchor);
             st.note_text_change();
         }
+        // Undo must not lead back into the text the reload replaced.
+        self.history.clear();
         self.saved_text = fresh.saved_text;
         self.encoding = fresh.encoding;
         self.line_ending = fresh.line_ending;

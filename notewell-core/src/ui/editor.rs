@@ -4,7 +4,8 @@
 //! - No document: a centred hint with the opening shortcuts.
 //! - Code, plain text, or Markdown in the Source view: the line-number gutter (`gutter.rs`)
 //!   beside a frameless `TextArea` in Cascadia Code, bound to the document's shared edit
-//!   buffer, highlighted for its language, wrapped per the workspace. A read-only document
+//!   buffer through its history handle (`TextArea::with_history`), so the undo steps and the
+//!   scroll position survive the rebuild a tab switch or view change makes, highlighted for its language, wrapped per the workspace. A read-only document
 //!   (bytes that did not decode) gets a banner with the reason and a read-only editor: it
 //!   takes the keyboard, so the text can be selected, copied and scrolled, but not changed
 //!   (Find still searches it; Replace refuses it, `find_state.rs`).
@@ -42,8 +43,8 @@ use std::sync::Arc;
 
 use agg_gui::{
     DrawCtx, Event, EventResult, FlexColumn, FlexRow, HAnchor, MarkdownView as MarkdownPreview,
-    Rebuilder, Rect, ScrollView, Size, Splitter, TextArea, TextAreaScrollInfo, TextEditState,
-    VAnchor, Widget, WidgetBase,
+    Rebuilder, Rect, ScrollView, Size, Splitter, TextArea, TextAreaHistory, TextAreaScrollInfo,
+    TextEditState, VAnchor, Widget, WidgetBase,
 };
 
 use super::doc_images::DocImages;
@@ -68,6 +69,8 @@ pub const EDITOR_FOCUS_ID: agg_gui::focus::FocusId = 0x4e57_0001;
 struct Shown {
     id: DocId,
     edit: Rc<RefCell<TextEditState>>,
+    /// The document's undo steps and scroll position, bound to `edit`.
+    history: TextAreaHistory,
     text: String,
     language: Language,
     view: MarkdownView,
@@ -129,6 +132,7 @@ fn build_editor(state: &AppState) -> Box<dyn Widget> {
         ws.active_document().map(|doc| Shown {
             id: doc_id(doc),
             edit: doc.edit_state(),
+            history: doc.history(),
             text: if doc.language().is_markdown() {
                 doc.text()
             } else {
@@ -188,7 +192,7 @@ fn code_editor(state: &AppState, shown: &Shown) -> Box<dyn Widget> {
     let area = TextArea::new(Arc::clone(&fonts.mono))
         .with_font_size(font_size)
         .with_padding(CODE_PADDING)
-        .with_edit_state(Rc::clone(&shown.edit))
+        .with_history(shown.history.clone())
         .with_scroll_watch(Rc::clone(&watch))
         .with_highlighter(highlighter_for(shown.language))
         .with_word_wrap(shown.wrap)
