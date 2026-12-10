@@ -346,7 +346,11 @@ impl Document {
 
     /// [`set_text`](Self::set_text) for the rendered Markdown view writing back an edit made
     /// in it: the view already shows this text, so it does not count as an outside edit.
+    /// Refused while the document is read-only (that view never edits one, `editor.rs`).
     pub fn set_text_from_rendered_view(&mut self, text: String) {
+        if self.read_only {
+            return;
+        }
         self.replace_text(text);
     }
 

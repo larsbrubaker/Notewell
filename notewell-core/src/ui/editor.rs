@@ -5,8 +5,12 @@
 //! - Code, plain text, or Markdown in the Source view: the line-number gutter (`gutter.rs`)
 //!   beside a frameless `TextArea` in Cascadia Code, bound to the document's shared edit
 //!   buffer, highlighted for its language, wrapped per the workspace. A read-only document
-//!   (bytes that did not decode) gets a banner with the reason and a disabled editor.
-//! - Markdown, Rendered: the rich editor (`rendered.rs`).
+//!   (bytes that did not decode) gets a banner with the reason and a read-only editor: it
+//!   takes the keyboard, so the text can be selected, copied and scrolled, but not changed
+//!   (Find still searches it; Replace refuses it, `find_state.rs`).
+//! - Markdown, Rendered: the rich editor (`rendered.rs`); for a read-only document the
+//!   non-editing preview of the Split view instead, under the same banner, since the rich
+//!   editor has no read-only mode and would write an edit back.
 //! - Markdown, Split: the source editor and a read-only `MarkdownView` side by side; the
 //!   preview is rebuilt whenever the buffer's content epoch moves.
 //!
@@ -149,6 +153,11 @@ fn build_editor(state: &AppState) -> Box<dyn Widget> {
     }
     match shown.view {
         MarkdownView::Source => code_editor(state, &shown),
+        MarkdownView::Rendered if shown.read_only.is_some() => with_banner(
+            state,
+            &shown,
+            live_preview(state, &shown.edit, shown.zoom, shown.path.clone()),
+        ),
         MarkdownView::Rendered => {
             let visuals = agg_gui::current_visuals();
             let images = DocImages::new(shown.path.clone(), Rc::clone(state.platform()));
@@ -175,7 +184,6 @@ fn build_editor(state: &AppState) -> Box<dyn Widget> {
 fn code_editor(state: &AppState, shown: &Shown) -> Box<dyn Widget> {
     let fonts = state.fonts();
     let watch = Rc::new(RefCell::new(TextAreaScrollInfo::default()));
-    let enabled = shown.read_only.is_none();
     let font_size = CODE_FONT_SIZE * shown.zoom;
     let area = TextArea::new(Arc::clone(&fonts.mono))
         .with_font_size(font_size)
@@ -185,7 +193,7 @@ fn code_editor(state: &AppState, shown: &Shown) -> Box<dyn Widget> {
         .with_highlighter(highlighter_for(shown.language))
         .with_word_wrap(shown.wrap)
         .with_frame(false)
-        .with_enabled(enabled)
+        .with_read_only(shown.read_only.is_some())
         .with_autocorrect(false)
         .with_focus_id(EDITOR_FOCUS_ID)
         .with_h_anchor(HAnchor::STRETCH)
@@ -204,20 +212,24 @@ fn code_editor(state: &AppState, shown: &Shown) -> Box<dyn Widget> {
         .with_v_anchor(VAnchor::STRETCH)
         .add(Box::new(gutter))
         .add_flex(Box::new(area), 1.0);
-    if enabled {
-        agg_gui::focus::request_focus(EDITOR_FOCUS_ID);
-    }
+    agg_gui::focus::request_focus(EDITOR_FOCUS_ID);
+    with_banner(state, shown, Box::new(row))
+}
+
+/// `content` under the read-only banner when the shown document is read-only, else as is.
+fn with_banner(state: &AppState, shown: &Shown, content: Box<dyn Widget>) -> Box<dyn Widget> {
+    let Some(reason) = &shown.read_only else {
+        return content;
+    };
     let mut column = FlexColumn::new()
         .with_gap(0.0)
         .with_h_anchor(HAnchor::STRETCH)
         .with_v_anchor(VAnchor::STRETCH);
-    if let Some(reason) = &shown.read_only {
-        column.push(
-            Box::new(Banner::new(state.clone(), format!("Read-only: {reason}"))),
-            0.0,
-        );
-    }
-    column.push(Box::new(row), 1.0);
+    column.push(
+        Box::new(Banner::new(state.clone(), format!("Read-only: {reason}"))),
+        0.0,
+    );
+    column.push(content, 1.0);
     Box::new(column)
 }
 
