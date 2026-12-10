@@ -456,3 +456,32 @@ fn the_sidebar_hides_git_folders() {
     assert!(rows.contains(&demo_path("notewell-core/Cargo.toml")));
     assert!(!rows.contains(&demo_path("notewell-core/.git")), "{rows:?}");
 }
+
+#[test]
+fn dragging_a_tab_past_its_neighbour_moves_it() {
+    let mut h = Harness::new(DESKTOP);
+    h.open(&["notewell-core/src/lib.rs", "CLAUDE.md", "README.md"]);
+    let first = h.tabs().tab_rect(0).expect("tab laid out");
+    let second = h.tabs().tab_rect(1).expect("tab laid out");
+    let (x, y) = h.screen_point("doc-tabs", Point::new(first.x + 20.0, first.height / 2.0));
+    let mods = Modifiers::default();
+    h.app.on_mouse_move(x, y);
+    h.app.on_mouse_down(x, y, MouseButton::Left, mods);
+    // Past the drag threshold, then on until lib.rs's left edge is nearest the slot after
+    // CLAUDE.md.
+    h.app.on_mouse_move(x + 10.0, y);
+    let to = x + second.width + 5.0;
+    h.app.on_mouse_move(to, y);
+    h.frame();
+    assert!(h.tabs().is_dragging(), "the tab lifted");
+    assert_eq!(
+        h.tabs().titles(),
+        ["lib.rs", "CLAUDE.md", "README.md"],
+        "nothing moves before the drop"
+    );
+    h.app.on_mouse_up(to, y, MouseButton::Left, mods);
+    h.settle();
+    assert_eq!(h.tabs().titles(), ["CLAUDE.md", "lib.rs", "README.md"]);
+    let active = h.state.workspace().borrow().active_index();
+    assert_eq!(active, Some(1), "the dragged tab stays active");
+}
