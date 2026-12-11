@@ -6,7 +6,8 @@
 //! Markdown Split view's source editor shares the Source view's history. An edit made outside
 //! the editor (in the rendered Markdown view, by Replace or Replace All) is one undo step of its
 //! own, which redo re-applies; several Replace clicks in a row undo one at a time, and a
-//! Replace All forgets an undone step that redo could otherwise have put back over it.
+//! Replace All forgets an undone step that redo could otherwise have put back over it. Typing
+//! a word is one undo step, as in other editors (agg-gui's TextArea groups a typed run).
 
 mod common;
 
@@ -58,14 +59,25 @@ fn undo_after_switching_tabs_and_back_undoes_the_typing() {
     assert_eq!(h.active_text(), typed);
     assert_eq!(h.app.focused_widget_type_name(), Some("TextArea"));
     h.command_key(Key::Char('z'), false);
-    h.command_key(Key::Char('z'), false);
     assert_eq!(
         h.active_text(),
         original,
-        "each typed character undoes after the switch"
+        "the typed word undoes after the switch"
     );
     h.command_key(Key::Char('z'), true);
-    assert_eq!(h.active_text().len(), original.len() + 1, "and redoes");
+    assert_eq!(h.active_text(), typed, "and redoes");
+}
+
+#[test]
+fn undo_takes_back_a_typed_word_in_one_step() {
+    let mut h = Harness::new(DESKTOP);
+    h.state.new_tab();
+    h.settle();
+    assert_eq!(h.app.focused_widget_type_name(), Some("TextArea"));
+    type_text(&mut h, "this");
+    assert_eq!(h.active_text(), "this");
+    h.command_key(Key::Char('z'), false);
+    assert_eq!(h.active_text(), "", "one Ctrl+Z removes the whole word");
 }
 
 #[test]
