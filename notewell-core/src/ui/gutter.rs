@@ -7,6 +7,11 @@
 //! numbers each source line at its first wrapped row (continuation rows get no number), drawing
 //! only the band in view. The current line's number is drawn in the full text colour.
 //!
+//! The line count (for the gutter's width) and the caret's line come from the buffer's
+//! `TextAreaHistory` (`line_count`, `caret_line_col`), which reads them from the editor's line
+//! index and keeps them until the text or the caret moves: counting newlines here would cost tens
+//! of milliseconds a frame in a 100 MB file.
+//!
 //! The gutter must use the editor's font size, padding and line spacing (agg-gui's default
 //! 1.35) so the numbers sit on the text's rows.
 
@@ -16,7 +21,7 @@ use std::sync::Arc;
 
 use agg_gui::text::Font;
 use agg_gui::{
-    DrawCtx, Event, EventResult, Rect, Size, TextAreaScrollInfo, TextEditState, VAnchor, Widget,
+    DrawCtx, Event, EventResult, Rect, Size, TextAreaHistory, TextAreaScrollInfo, VAnchor, Widget,
     WidgetBase,
 };
 
@@ -30,7 +35,7 @@ pub struct LineGutter {
     bounds: Rect,
     children: Vec<Box<dyn Widget>>,
     base: WidgetBase,
-    state: Rc<RefCell<TextEditState>>,
+    history: TextAreaHistory,
     font: Arc<Font>,
     font_size: f64,
     padding: f64,
@@ -39,7 +44,7 @@ pub struct LineGutter {
 
 impl LineGutter {
     pub fn new(
-        state: Rc<RefCell<TextEditState>>,
+        history: TextAreaHistory,
         font: Arc<Font>,
         font_size: f64,
         padding: f64,
@@ -51,7 +56,7 @@ impl LineGutter {
             bounds: Rect::default(),
             children: Vec::new(),
             base,
-            state,
+            history,
             font,
             font_size,
             padding,
@@ -60,7 +65,7 @@ impl LineGutter {
     }
 
     fn line_count(&self) -> usize {
-        self.state.borrow().text.split('\n').count().max(1)
+        self.history.line_count().max(1)
     }
 
     /// The line numbers the gutter shows at its current size and scroll position, as its
@@ -80,12 +85,7 @@ impl LineGutter {
 
     /// The caret's 0-based source line.
     fn caret_line(&self) -> usize {
-        let st = self.state.borrow();
-        let mut at = st.cursor.min(st.text.len());
-        while !st.text.is_char_boundary(at) {
-            at -= 1;
-        }
-        st.text[..at].matches('\n').count()
+        self.history.caret_line_col().0
     }
 }
 

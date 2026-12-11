@@ -204,7 +204,7 @@ fn code_editor(state: &AppState, shown: &Shown) -> Box<dyn Widget> {
         .with_h_anchor(HAnchor::STRETCH)
         .with_v_anchor(VAnchor::STRETCH);
     let gutter = LineGutter::new(
-        Rc::clone(&shown.edit),
+        shown.history.clone(),
         Arc::clone(&fonts.mono),
         font_size,
         CODE_PADDING,

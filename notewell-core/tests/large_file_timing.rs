@@ -237,7 +237,11 @@ fn json_line(i: usize, bytes: usize) -> String {
 
 /// One line of a web server's log, about 100 bytes, an `ERROR` every 50th line.
 fn log_line(i: usize) -> String {
-    let level = if i.is_multiple_of(50) { "ERROR" } else { "INFO " };
+    let level = if i.is_multiple_of(50) {
+        "ERROR"
+    } else {
+        "INFO "
+    };
     let (h, m, s, frac) = (i / 3_600_000 % 24, i / 60_000 % 60, i / 1000 % 60, i % 1000);
     format!(
         "2026-12-10 {h:02}:{m:02}:{s:02}.{frac:03} {level} [worker-{:02}] GET /api/items/{} 200 {}ms \

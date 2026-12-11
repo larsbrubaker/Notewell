@@ -40,9 +40,8 @@ fn build_content(state: &AppState) -> Box<dyn Widget> {
     let font = Arc::clone(&state.fonts().ui);
     let (lines, line) = {
         let ws = state.workspace().borrow();
-        ws.active_document().map_or((1, 1), |d| {
-            (d.text().matches('\n').count() + 1, d.cursor_line_col().0)
-        })
+        ws.active_document()
+            .map_or((1, 1), |d| (d.line_count(), d.cursor_line_col().0))
     };
     let commit = state.clone();
     let input = TextField::new(Arc::clone(&font))

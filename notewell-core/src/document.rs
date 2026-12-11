@@ -636,18 +636,19 @@ impl Document {
         SaveError::ReadOnly(reason)
     }
 
-    /// The caret's 1-based line and column; the column counts chars, not bytes.
+    /// The caret's 1-based line and column; the column counts chars, not bytes. Read from the
+    /// editor's line index through the history handle (`TextAreaHistory::caret_line_col`) and
+    /// kept until the caret or the text moves, so the status bar can ask every frame of a
+    /// 100 MB file.
     pub fn cursor_line_col(&self) -> (usize, usize) {
-        let st = self.edit.borrow();
-        let mut at = st.cursor.min(st.text.len());
-        while !st.text.is_char_boundary(at) {
-            at -= 1;
-        }
-        let before = &st.text[..at];
-        let line = before.matches('\n').count() + 1;
-        let line_start = before.rfind('\n').map_or(0, |p| p + 1);
-        let col = before[line_start..].chars().count() + 1;
-        (line, col)
+        let (line, col) = self.history.caret_line_col();
+        (line + 1, col + 1)
+    }
+
+    /// How many lines the text has (one more than its newlines), as cheaply as
+    /// [`cursor_line_col`](Self::cursor_line_col) (`TextAreaHistory::line_count`).
+    pub fn line_count(&self) -> usize {
+        self.history.line_count()
     }
 }
 
@@ -671,6 +672,16 @@ mod tests {
         assert_eq!(doc.cursor_line_col(), (2, 4));
         doc.set_cursor(0);
         assert_eq!(doc.cursor_line_col(), (1, 1));
+    }
+
+    #[test]
+    fn line_count_follows_the_text() {
+        let mut doc = Document::new_untitled(2);
+        assert_eq!(doc.line_count(), 1);
+        doc.set_text("a\n\nb\n".to_owned());
+        assert_eq!(doc.line_count(), 4);
+        doc.set_cursor(3);
+        assert_eq!(doc.cursor_line_col(), (3, 1));
     }
 
     #[test]
