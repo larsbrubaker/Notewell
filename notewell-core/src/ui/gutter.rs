@@ -63,6 +63,21 @@ impl LineGutter {
         self.state.borrow().text.split('\n').count().max(1)
     }
 
+    /// The line numbers the gutter shows at its current size and scroll position, as its
+    /// paint draws them.
+    pub fn shown_line_numbers(&self) -> Vec<usize> {
+        let info = self.scroll_watch.borrow();
+        let line_h = self.font_size * LINE_SPACING;
+        let (first, last) = visible_gutter_lines(
+            info.offset_px,
+            self.bounds.height,
+            self.padding,
+            line_h,
+            &info.source_line_rows,
+        );
+        (first + 1..last + 1).collect()
+    }
+
     /// The caret's 0-based source line.
     fn caret_line(&self) -> usize {
         let st = self.state.borrow();

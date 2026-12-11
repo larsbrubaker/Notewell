@@ -232,11 +232,9 @@ struct LanguageHighlighter {
 
 impl LanguageHighlighter {
     fn new(language: Language) -> Self {
-        let mut h = DefaultHasher::new();
-        language.hash(&mut h);
         LanguageHighlighter {
             inner: SyntaxHighlighter::new(language),
-            revision: h.finish(),
+            revision: language as u64,
         }
     }
 }
