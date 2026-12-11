@@ -15,6 +15,9 @@
 //! `NOTEWELL_SCREENSHOT=out.png` (with `NOTEWELL_SCREENSHOT_FRAMES=n`, default 10) paints a
 //! few frames, writes the window to the file and exits; that mode neither reads nor writes the
 //! session, so the picture depends only on the command line.
+//!
+//! A panic is saved by the `crash-report` crate in the session's folder; the next start sends it
+//! (when the user chose "always") or asks once with the crate's prompt over the app.
 
 mod platform;
 
@@ -25,7 +28,7 @@ use std::time::{Duration, Instant};
 use agg_gui::App;
 use agg_gui_shell::{Frame, ShellConfig, ShellControl, ShellError, ShellHost};
 use notewell_core::workspace::APP_NAME;
-use notewell_core::{build_app, install_theme_and_fonts, AppState, Workspace};
+use notewell_core::{build_app_with, install_theme_and_fonts, AppState, Workspace};
 
 use platform::NativePlatform;
 
@@ -51,6 +54,21 @@ fn main() -> Result<(), ShellError> {
         .map(PathBuf::from)
         .map(|p| std::path::absolute(&p).unwrap_or(p))
         .collect();
+    // Panic reports go beside the session (`<config dir>/Notewell`) and are offered on the
+    // next start. Release builds carry the ingest key (CRASH_REPORTER_KEY, the release
+    // workflow's secret); other builds keep reports but never send them. Screenshot runs
+    // touch no saved state and keep no reports.
+    let reporter = persist
+        .then(platform::session_path)
+        .flatten()
+        .and_then(|session| session.parent().map(PathBuf::from))
+        .map(|dir| {
+            crash_report::install(crash_report::Config::new(
+                env!("CARGO_PKG_VERSION"),
+                option_env!("CRASH_REPORTER_KEY"),
+                dir,
+            ))
+        });
     agg_gui_shell::run(config, move |init| {
         let fonts = install_theme_and_fonts(init.device_scale()).map_err(ShellError::app)?;
         let platform = Rc::new(NativePlatform::new());
@@ -60,11 +78,25 @@ fn main() -> Result<(), ShellError> {
         } else {
             Workspace::new()
         };
+        // Reports a previous run left: send them, or ask once (the answer is remembered).
+        let mut overlays = Vec::new();
+        if let Some(reporter) = &reporter {
+            match reporter.next_step() {
+                crash_report::NextStep::Send => reporter.send_pending(),
+                crash_report::NextStep::Ask(count) => overlays.push(crash_report::prompt::sheet(
+                    reporter,
+                    APP_NAME,
+                    count,
+                    std::sync::Arc::clone(&fonts.ui),
+                )),
+                crash_report::NextStep::Nothing => {}
+            }
+        }
         let state = AppState::new(workspace, platform, fonts);
         if !paths.is_empty() {
             state.open_paths(&paths);
         }
-        let app = build_app(state.clone());
+        let app = build_app_with(state.clone(), overlays);
         let saved = persist.then(|| state.session_json());
         Ok((
             app,

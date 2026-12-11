@@ -52,5 +52,5 @@ pub use fonts::{install_theme_and_fonts, Fonts};
 pub use language::Language;
 pub use platform::{DirEntry, FileStamp, MemoryPlatform, Platform};
 pub use search::{SearchError, SearchOptions};
-pub use ui::{build_app, AppState};
+pub use ui::{build_app, build_app_with, AppState};
 pub use workspace::{CloseOutcome, SaveOutcome, Workspace};

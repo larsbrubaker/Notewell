@@ -92,7 +92,22 @@ pub use state::AppState;
 
 /// The whole app over `state`. Call `fonts::install_theme_and_fonts` first.
 pub fn build_app(state: AppState) -> App {
-    let mut app = App::new(build_root(&state));
+    build_app_with(state, Vec::new())
+}
+
+/// [`build_app`] with `overlays` stacked above the app: sheets a shell owns, such as the native
+/// shell's crash-report prompt (the crash reporter is native-only, so the core does not
+/// depend on it).
+pub fn build_app_with(state: AppState, overlays: Vec<Box<dyn Widget>>) -> App {
+    let mut root = build_root(&state);
+    if !overlays.is_empty() {
+        let mut stack = Stack::new().add(root);
+        for overlay in overlays {
+            stack = stack.add(overlay);
+        }
+        root = Box::new(stack);
+    }
+    let mut app = App::new(root);
     app.set_global_key_handler(move |key, mods| handle_shortcut(&state, &key, mods));
     app
 }
