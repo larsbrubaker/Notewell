@@ -397,7 +397,8 @@ impl AppState {
                 {
                     let mut ws = self.workspace().borrow_mut();
                     if let Some(doc) = ws.active_document_mut() {
-                        let offset = offset_of_line_col(&doc.text(), line, col);
+                        // Read the buffer in place: a copy of a large file per Go is not needed.
+                        let offset = offset_of_line_col(&doc.edit_state().borrow().text, line, col);
                         doc.set_cursor(offset);
                     }
                 }

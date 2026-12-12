@@ -288,8 +288,10 @@ impl Document {
     }
 
     fn blank(path: Option<PathBuf>, name: String, text: String, language: Language) -> Document {
+        // The buffer gets the room the editor keeps for edits, so the first keystroke into a
+        // large file does not double it; the saved copy never grows and keeps its own size.
         let edit = TextEditState {
-            text: text.clone(),
+            text: agg_gui::text_with_headroom(&text),
             cursor: 0,
             anchor: 0,
             epoch: 0,

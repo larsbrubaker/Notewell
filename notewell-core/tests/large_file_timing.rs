@@ -11,9 +11,9 @@
 //!   disk-backed [`Platform`] as the native shell opens them, each with word wrap on and off:
 //!   open (read, decode, document) to the first frame, keystroke and frame at the top, the
 //!   middle and the end (split into the key event, the document's dirty check, the status
-//!   bar's line and column, layout and paint), Ctrl+End, a page of scrolling, select all and
-//!   copy, Find (first match) and Replace All, save, and the process's working set after
-//!   opening and after 50 keystrokes. The cases are `kind:megabytes` in
+//!   bar's line and column, layout and paint), PageDown from the top, Ctrl+End, a page of
+//!   scrolling up, select all and copy, Find (first match) and Replace All, save, and the
+//!   process's working set after opening and after 50 keystrokes. The cases are `kind:megabytes` in
 //!   `NOTEWELL_BENCH_CASES` (default `code:10,json:10,code:100,log:100`): `code` is Rust-like
 //!   source of about 60-byte lines, `json` a few minified lines of 2 MB each, `log` a server
 //!   log. `NOTEWELL_BENCH_WRAP=on|off` runs one wrap mode only; `NOTEWELL_BENCH_DIR` is where
@@ -487,6 +487,11 @@ fn report_case(dir: &Path, kind: &str, megabytes: usize, wrap: bool) {
     let probe = b.type_split(1);
     let reps = if probe.total_ms() > 400.0 { 2 } else { 5 };
     let top = b.type_split(reps);
+    // Pages down from the top, into rows no frame has shown yet.
+    let page_down = (0..reps)
+        .map(|_| timed(&mut b, |b| b.key(Key::PageDown, Modifiers::default())))
+        .sum::<f64>()
+        / reps as f64;
     b.caret_to_line_of(len / 2);
     let mid = b.type_split(reps);
     let ctrl_end = timed(&mut b, |b| b.key(Key::End, command(false)));
@@ -550,7 +555,7 @@ fn report_case(dir: &Path, kind: &str, megabytes: usize, wrap: bool) {
          open_paths total {:.0}, first layout {:.0}, first paint {:.0}], next frame {second:.1} ms, idle frame {idle:.1} ms\n\
          \x20 memory: before {mem_before}, after open {mem_open}, after 50 keys {mem_typed}\n\
          \x20 key top {}\n  key mid {}\n  key end {}\n\
-         \x20 Ctrl+End {ctrl_end:.1} ms, PageUp {page:.1} ms, wheel 3 notches {wheel:.1} ms, \
+         \x20 PageDown from the top {page_down:.1} ms, Ctrl+End {ctrl_end:.1} ms, PageUp {page:.1} ms, wheel 3 notches {wheel:.1} ms, \
          {fifty} more keys {fifty_ms:.0} ms\n\
          \x20 select all {select_all:.1} ms, copy {copy:.1} ms\n\
          \x20 find '{query}' first match {find_first:.1} ms ({matches} matches), \
