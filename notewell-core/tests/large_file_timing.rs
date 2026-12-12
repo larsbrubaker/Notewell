@@ -13,7 +13,8 @@
 //!   middle and the end (split into the key event, the document's dirty check, the status
 //!   bar's line and column, layout and paint), PageDown from the top, Ctrl+End, a page of
 //!   scrolling up, select all and copy, Find (first match), the query typed into the find bar
-//!   a key at a time (find as you type, each key with its frame), Find Next, Replace All, a
+//!   a key at a time (find as you type, each key with its frame), Find Next, Find Previous,
+//!   a single Replace, Replace All, a
 //!   save after one keystroke right after opening and a save after Replace All, and the
 //!   process's working set and peak after opening, after that first save and after 50
 //!   keystrokes (the peak after opening is the open's peak; the peak after the first save is
@@ -607,6 +608,18 @@ fn report_case(dir: &Path, kind: &str, megabytes: usize, wrap: bool) {
     }
     let settle = ms(t);
     let status = b.state.find_status().0;
+    // Find Previous, each with its frame, from the match Find Next left selected.
+    let find_prev = (0..reps)
+        .map(|_| timed(&mut b, |b| b.state.find_prev()))
+        .sum::<f64>()
+        / reps as f64;
+    // A single Replace of the selected match (then the next match selected), each with its
+    // frame, the replacement set beforehand.
+    *b.state.find_replacement_cell().borrow_mut() = format!("{query}2");
+    let replace_one = (0..reps)
+        .map(|_| timed(&mut b, |b| b.state.replace_current()))
+        .sum::<f64>()
+        / reps as f64;
     let replace_all = timed(&mut b, |b| {
         *b.state.find_replacement_cell().borrow_mut() = format!("{query}2");
         b.state.replace_all();
@@ -639,8 +652,8 @@ fn report_case(dir: &Path, kind: &str, megabytes: usize, wrap: bool) {
          \x20 select all {select_all:.1} ms, copy {copy:.1} ms\n\
          \x20 find '{query}' first match {find_first:.1} ms, typed a key at a time {typed_avg:.1} ms \
          avg, {typed_max:.1} max [{typed_text}], Find Next {find_next:.1} ms, status '{status}' \
-         (settled in {settle_frames} frames, {settle:.0} ms)\n\
-         \x20 replace all {replace_all:.1} ms, save {save:.1} ms (clean after: {saved})",
+         (settled in {settle_frames} frames, {settle:.0} ms), Find Previous {find_prev:.1} ms\n\
+         \x20 replace one {replace_one:.1} ms, replace all {replace_all:.1} ms, save {save:.1} ms (clean after: {saved})",
         d_ms(read),
         d_ms(open_doc),
         d_ms(first.layout),
