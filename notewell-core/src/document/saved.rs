@@ -25,14 +25,17 @@
 //! then, and a match remembers its revision as saved text too, so writing the saved text back
 //! leaves the document clean.
 //!
-//! A save passes over the whole text anyway, so it asks more exactly
-//! ([`Document::text_equals_saved`]): a revision not known to be the saved text, of the saved
-//! length, is fingerprinted and compared, so a mixed-ending file typed into and back is written
-//! back byte for byte rather than normalised.
+//! A save of a mixed-ending file passes over the whole text anyway, and writes the file's
+//! original bytes back only when the text is exactly what they decode to
+//! ([`Document::writes_original_bytes`], `encoding::decodes_to`): never by revision or
+//! fingerprint, since writing the old bytes over an edit that only looks the same loses the
+//! edit. A mixed-ending file typed into and back is so written back byte for byte rather than
+//! normalised. Any other save writes the text encoded, whatever its revision, and asks nothing.
 
 use std::cell::RefCell;
 
 use super::Document;
+use crate::encoding;
 use crate::fingerprint::Fingerprint;
 
 /// What a cached answer of [`Document::text_is_saved`] depended on: the buffer's content epoch
@@ -116,18 +119,18 @@ impl Document {
         same
     }
 
-    /// Whether the text is the text last loaded or saved, for a save, which passes over the
-    /// text anyway: [`text_is_saved`](Self::text_is_saved), or, when that says no for a text
-    /// of the saved length (another revision of the same text, as a letter typed and deleted
-    /// again), the text's fingerprint compared with the saved one. A mixed-ending file whose
-    /// text is back to what was loaded is then written back byte for byte, not normalised.
-    pub(super) fn text_equals_saved(&self) -> bool {
-        if self.text_is_saved() {
-            return true;
+    /// Whether a save writes the original bytes of a mixed-ending file back unchanged: the
+    /// format is as loaded and the text is exactly what those bytes decode to, compared as it
+    /// goes without a copy (`encoding::decodes_to`). False, and nothing compared, for a document
+    /// with no original bytes, whose save writes the text encoded whatever the answer.
+    pub(super) fn writes_original_bytes(&self) -> bool {
+        if self.format_changed {
+            return false;
         }
-        let st = self.edit.borrow();
-        st.text.len() as u64 == self.saved.fingerprint.len
-            && Fingerprint::of(st.text.as_bytes()) == self.saved.fingerprint
+        let Some(original) = self.original_bytes.as_deref() else {
+            return false;
+        };
+        encoding::decodes_to(original, &self.edit.borrow().text)
     }
 
     /// The fingerprint of the text last loaded or saved.

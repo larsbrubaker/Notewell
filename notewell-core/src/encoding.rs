@@ -19,13 +19,17 @@
 //! without the copies: [`load`] makes the text in the buffer the file was read into
 //! (`encoding/load.rs`), and [`write_encoded`] hands a writer the encoded text in chunks
 //! (`encoding/stream.rs`); both fingerprint the file's bytes and the text as they go.
+//! [`decodes_to`] tells whether a text is exactly what a file's bytes open as, without making
+//! that text (`encoding/same.rs`), before a save writes a mixed-ending file's bytes back.
 
 use serde::{Deserialize, Serialize};
 
 mod load;
+mod same;
 mod stream;
 
 pub use load::{load, Loaded};
+pub use same::decodes_to;
 pub use stream::{write_encoded, Written, CHUNK};
 
 /// The reason shown for a file whose bytes are not valid in their detected encoding.

@@ -531,14 +531,14 @@ impl Document {
     /// The bytes a save would write now.
     pub fn bytes_to_save(&self) -> Vec<u8> {
         let mut bytes = Vec::new();
-        let unedited = !self.format_changed && self.text_equals_saved();
+        let unedited = self.writes_original_bytes();
         // Writing into memory cannot fail.
         let _ = self.write_bytes(&mut bytes, unedited);
         bytes
     }
 
     /// Hand `out` the bytes a save writes now: the original bytes of a mixed-ending file whose
-    /// text and format are as saved (`unedited`), otherwise the text encoded
+    /// text is exactly what they decode to (`unedited`), otherwise the text encoded
     /// (`encoding::write_encoded`), in chunks.
     fn write_bytes(&self, out: &mut dyn io::Write, unedited: bool) -> io::Result<Written> {
         match &self.original_bytes {
@@ -668,9 +668,9 @@ impl Document {
         if self.read_only {
             return Err(self.read_only_error());
         }
-        // Whether the text is the text saved, asked once: a fingerprint of the whole text when
-        // its revision cannot tell (`document/saved.rs`).
-        let unedited = !self.format_changed && self.text_equals_saved();
+        // Whether the original bytes of a mixed-ending file are written back, asked once: only
+        // when the text is exactly what they decode to (`document/saved.rs`).
+        let unedited = self.writes_original_bytes();
         let mut written = None;
         platform.write_file_with(path, &mut |out| {
             written = Some(self.write_bytes(out, unedited)?);
