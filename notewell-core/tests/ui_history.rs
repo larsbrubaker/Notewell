@@ -8,6 +8,9 @@
 //! own, which redo re-applies; several Replace clicks in a row undo one at a time, and a
 //! Replace All forgets an undone step that redo could otherwise have put back over it. Typing
 //! a word is one undo step, as in other editors (agg-gui's TextArea groups a typed run).
+//! Undoing or redoing back to the text last loaded or saved shows the tab clean again, and so
+//! does writing that text back; a letter typed and deleted again needs saving, as in other
+//! editors (`document/saved.rs`).
 
 mod common;
 
@@ -284,4 +287,61 @@ fn replace_all_while_redo_is_pending_forgets_the_redo() {
     assert_eq!(h.active_text(), original);
     command_char(&mut h, 'y', false);
     assert_eq!(h.active_text(), replaced, "redo re-applies the Replace All");
+}
+
+fn active_dirty(h: &Harness) -> bool {
+    h.state
+        .workspace()
+        .borrow()
+        .active_document()
+        .is_some_and(|d| d.is_dirty())
+}
+
+#[test]
+fn undoing_back_to_the_save_shows_the_tab_clean() {
+    let mut h = two_tabs();
+    assert!(!active_dirty(&h));
+    type_text(&mut h, "xy");
+    assert!(active_dirty(&h));
+    h.command_key(Key::Char('z'), false);
+    assert!(!active_dirty(&h), "undo back to the text loaded is clean");
+    h.command_key(Key::Char('z'), true);
+    assert!(active_dirty(&h), "redo is the edit again");
+
+    h.state.save_active();
+    h.settle();
+    assert!(!active_dirty(&h));
+    h.command_key(Key::Char('z'), false);
+    assert!(active_dirty(&h), "undo past the save needs saving");
+    h.command_key(Key::Char('z'), true);
+    assert!(!active_dirty(&h), "redo back to the save is clean");
+
+    // A letter typed and deleted again is an edit, as other editors mark it.
+    type_text(&mut h, "q");
+    h.app.on_key_down(Key::Backspace, Modifiers::default());
+    h.app.on_key_up(Key::Backspace, Modifiers::default());
+    h.settle();
+    assert!(active_dirty(&h));
+}
+
+#[test]
+fn writing_the_saved_text_back_leaves_the_tab_clean() {
+    let mut h = two_tabs();
+    let original = h.active_text();
+    let set = |h: &mut Harness, text: String| {
+        if let Some(doc) = h.state.workspace().borrow_mut().active_document_mut() {
+            doc.set_text(text);
+        }
+        h.settle();
+    };
+    set(&mut h, original.replace("fn ", "fx "));
+    assert!(active_dirty(&h), "same length, other text");
+    set(&mut h, original.clone());
+    assert!(!active_dirty(&h));
+    type_text(&mut h, "z");
+    h.command_key(Key::Char('z'), false);
+    assert!(
+        !active_dirty(&h),
+        "undo back to the written saved text is clean"
+    );
 }

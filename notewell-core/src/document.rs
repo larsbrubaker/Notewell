@@ -26,8 +26,15 @@
 //!   [`SaveError::ChangedOnDisk`], so the UI can ask before overwriting; so is a save over a
 //!   change the watcher has not seen yet, since every save looks at the file first.
 //!
-//! Dirtiness compares the buffer with the last saved text, cached by the buffer's content
-//! epoch (agg-gui bumps it on every edit) so the per-frame check is cheap.
+//! Dirtiness needs no copy of the saved text: the document keeps its fingerprint and the
+//! history revisions known to hold it (`document/saved.rs`), so the per-frame check is cheap and
+//! undoing back to the save shows the document clean.
+//!
+//! Opening and saving a large file make no copies of its text beyond the editor's own buffer:
+//! the file is read into a buffer as large as the editor's will be and its text made there
+//! (`encoding::load`), and a save hands the encoded text to the platform in chunks
+//! (`encoding::write_encoded`, `Platform::write_file_with`), fingerprinting the bytes and the
+//! text in the same pass.
 
 use std::cell::{Cell, RefCell};
 use std::fmt;
@@ -38,12 +45,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use agg_gui::{TextAreaHistory, TextEditState};
 
-use crate::encoding::{self, LineEnding, TextEncoding};
+use crate::encoding::{self, LineEnding, TextEncoding, Written};
 use crate::fingerprint::Fingerprint;
 use crate::language::Language;
 use crate::platform::{same_file_path, FileStamp, Platform};
 
 mod disk;
+mod saved;
+
+use saved::SavedText;
 
 /// How a Markdown document is shown.
 #[derive(
@@ -143,7 +153,8 @@ pub struct Document {
     edit: Rc<RefCell<TextEditState>>,
     /// The editor's undo steps and scroll position, bound to `edit`.
     history: TextAreaHistory,
-    saved_text: String,
+    /// The text last loaded or saved, as a fingerprint and the revisions that hold it.
+    saved: SavedText,
     encoding: TextEncoding,
     line_ending: LineEnding,
     mixed_endings: bool,
@@ -173,8 +184,8 @@ pub struct Document {
     /// Set when something other than the text needs saving: a changed line ending or
     /// encoding, or unsaved text restored for a file that no longer exists.
     format_changed: bool,
-    /// `(epoch, dirty)` of the last text comparison.
-    dirty_cache: Cell<Option<(u64, bool)>>,
+    /// `((epoch, revision), text is saved)` of the last check (`document/saved.rs`).
+    dirty_cache: Cell<Option<(saved::CheckKey, bool)>>,
     /// How a Markdown document is shown.
     pub markdown_view: MarkdownView,
     /// A preview tab: replaced by the next preview open; editing or pinning clears it.
@@ -197,23 +208,33 @@ impl Document {
         // The stamp first: a write between the look and the read shows up as a changed stamp
         // at the next check, which then reads the file again.
         let stamp = platform.file_stamp(path);
-        let bytes = platform.read_file(path)?;
+        // Read into a buffer as large as the editor's, so the text is made in it.
+        let bytes = platform.read_file_with_capacity(path, &agg_gui::text_buffer_capacity)?;
         let mut doc = Document::from_bytes(path.to_path_buf(), bytes, default_ending);
         doc.disk_stamp = stamp;
         Ok(doc)
     }
 
-    /// A document for `path` with the file's `bytes` already read.
+    /// A document for `path` with the file's `bytes` already read. Its text is made in the
+    /// bytes' buffer (`encoding::load`): read with room for edits
+    /// ([`Platform::read_file_with_capacity`]), it is the editor's buffer without a copy.
     pub fn from_bytes(path: PathBuf, bytes: Vec<u8>, default_ending: LineEnding) -> Document {
-        let decoded = encoding::decode(&bytes, default_ending);
+        let loaded = encoding::load(bytes, default_ending);
         let language = Language::from_path(&path);
         let name = file_name_of(&path);
-        let mut doc = Document::blank(Some(path), name, decoded.text, language);
-        doc.base = Some(Fingerprint::of(&bytes));
+        let decoded = loaded.decoded;
+        let mut doc = Document::blank(
+            Some(path),
+            name,
+            decoded.text,
+            loaded.text_fingerprint,
+            language,
+        );
+        doc.base = Some(loaded.fingerprint);
         doc.encoding = decoded.encoding;
         doc.line_ending = decoded.line_ending;
         doc.mixed_endings = decoded.mixed_endings;
-        doc.original_bytes = decoded.mixed_endings.then_some(bytes);
+        doc.original_bytes = loaded.original;
         doc.read_only = decoded.read_only;
         doc.read_only_reason = decoded.read_only_reason;
         doc
@@ -230,6 +251,7 @@ impl Document {
             None,
             format!("Untitled-{n}"),
             String::new(),
+            Fingerprint::of(b""),
             Language::Plain,
         );
         doc.line_ending = ending;
@@ -250,7 +272,7 @@ impl Document {
             .map_or_else(|| untitled_name.to_owned(), file_name_of);
         let language = path.as_deref().map_or(Language::Plain, Language::from_path);
         let missing_file = path.is_some();
-        let mut doc = Document::blank(path, name, String::new(), language);
+        let mut doc = Document::blank(path, name, String::new(), Fingerprint::of(b""), language);
         doc.encoding = encoding;
         doc.line_ending = line_ending;
         doc.format_changed = missing_file;
@@ -276,7 +298,8 @@ impl Document {
             None => {
                 let name = file_name_of(&path);
                 let language = Language::from_path(&path);
-                let mut doc = Document::blank(Some(path), name, String::new(), language);
+                let empty = Fingerprint::of(b"");
+                let mut doc = Document::blank(Some(path), name, String::new(), empty, language);
                 doc.encoding = encoding;
                 doc.line_ending = line_ending;
                 doc
@@ -287,23 +310,33 @@ impl Document {
         doc
     }
 
-    fn blank(path: Option<PathBuf>, name: String, text: String, language: Language) -> Document {
+    /// A document of `text`, whose fingerprint is `text_fingerprint`, as loaded or saved.
+    fn blank(
+        path: Option<PathBuf>,
+        name: String,
+        mut text: String,
+        text_fingerprint: Fingerprint,
+        language: Language,
+    ) -> Document {
         // The buffer gets the room the editor keeps for edits, so the first keystroke into a
-        // large file does not double it; the saved copy never grows and keeps its own size.
+        // large file does not double it (none is added to text loaded with it already).
+        agg_gui::reserve_text_headroom(&mut text);
         let edit = TextEditState {
-            text: agg_gui::text_with_headroom(&text),
+            text,
             cursor: 0,
             anchor: 0,
             epoch: 0,
         };
         let edit = Rc::new(RefCell::new(edit));
+        let history = TextAreaHistory::new(Rc::clone(&edit));
+        let saved = SavedText::new(text_fingerprint, history.revision());
         Document {
             id: NEXT_DOCUMENT_ID.fetch_add(1, Ordering::Relaxed),
             path,
             name,
-            history: TextAreaHistory::new(Rc::clone(&edit)),
+            history,
             edit,
-            saved_text: text,
+            saved,
             encoding: TextEncoding::Utf8,
             line_ending: LineEnding::platform_default(),
             mixed_endings: false,
@@ -361,13 +394,16 @@ impl Document {
     pub fn set_text(&mut self, text: String) {
         self.replace_text(text);
         self.note_outside_edit();
+        self.note_whole_text_written();
     }
 
     /// [`set_text`](Self::set_text) as where undo stops: for text the document starts from
     /// (unsaved text a session restores), which undo must not take back.
     pub(crate) fn set_text_as_baseline(&mut self, text: String) {
-        self.set_text(text);
+        self.replace_text(text);
+        self.note_outside_edit();
         self.history.clear();
+        self.note_whole_text_written();
     }
 
     /// [`set_text`](Self::set_text) for the rendered Markdown view writing back an edit made
@@ -380,7 +416,10 @@ impl Document {
         self.replace_text(text);
     }
 
-    fn replace_text(&mut self, text: String) {
+    fn replace_text(&mut self, mut text: String) {
+        // The room the editor keeps for edits (none added to text built with it, as Replace
+        // All builds its text).
+        agg_gui::reserve_text_headroom(&mut text);
         let mut st = self.edit.borrow_mut();
         st.text = text;
         st.cursor = 0;
@@ -468,23 +507,6 @@ impl Document {
         self.path.is_none()
     }
 
-    /// True when saving would change the file: the text differs from the last save, or the
-    /// line ending or encoding was changed.
-    pub fn is_dirty(&self) -> bool {
-        if self.format_changed {
-            return true;
-        }
-        let st = self.edit.borrow();
-        if let Some((epoch, dirty)) = self.dirty_cache.get() {
-            if epoch == st.epoch {
-                return dirty;
-            }
-        }
-        let dirty = st.text != self.saved_text;
-        self.dirty_cache.set(Some((st.epoch, dirty)));
-        dirty
-    }
-
     /// Change the line ending used on save. Marks the document dirty and drops the
     /// mixed-ending original bytes: the user asked for a uniform file.
     pub fn set_line_ending(&mut self, ending: LineEnding) {
@@ -508,13 +530,51 @@ impl Document {
 
     /// The bytes a save would write now.
     pub fn bytes_to_save(&self) -> Vec<u8> {
-        let st = self.edit.borrow();
+        let mut bytes = Vec::new();
+        // Writing into memory cannot fail.
+        let _ = self.write_bytes(&mut bytes);
+        bytes
+    }
+
+    /// Hand `out` the bytes a save writes now: the original bytes of an unedited mixed-ending
+    /// file, otherwise the text encoded (`encoding::write_encoded`), in chunks.
+    fn write_bytes(&self, out: &mut dyn io::Write) -> io::Result<Written> {
+        let unedited = !self.format_changed && self.text_is_saved();
         match &self.original_bytes {
-            Some(original) if st.text == self.saved_text && !self.format_changed => {
-                original.clone()
+            Some(original) if unedited => {
+                out.write_all(original)?;
+                Ok(Written {
+                    fingerprint: Fingerprint::of(original),
+                    text_fingerprint: Fingerprint::of(self.edit.borrow().text.as_bytes()),
+                })
             }
-            _ => encoding::encode(&st.text, self.encoding, self.line_ending),
+            _ => {
+                let st = self.edit.borrow();
+                encoding::write_encoded(&st.text, self.encoding, self.line_ending, out)
+            }
         }
+    }
+
+    /// Stream the text as `encoding` with the document's line ending to `path` (see
+    /// [`write_bytes`](Self::write_bytes) for a save in the document's own format).
+    fn write_encoded_to(
+        &self,
+        platform: &dyn Platform,
+        path: &Path,
+        encoding: TextEncoding,
+    ) -> io::Result<Written> {
+        let mut written = None;
+        platform.write_file_with(path, &mut |out| {
+            let st = self.edit.borrow();
+            written = Some(encoding::write_encoded(
+                &st.text,
+                encoding,
+                self.line_ending,
+                out,
+            )?);
+            Ok(())
+        })?;
+        written.ok_or_else(nothing_written)
     }
 
     /// Save to the document's own file.
@@ -582,18 +642,15 @@ impl Document {
             if own_file {
                 return Err(self.read_only_error());
             }
-            let text = self.text();
-            let bytes = encoding::encode(&text, TextEncoding::Utf8, self.line_ending);
-            platform.write_file(path, &bytes)?;
+            let written = self.write_encoded_to(platform, path, TextEncoding::Utf8)?;
             self.read_only = false;
             self.read_only_reason = None;
             self.encoding = TextEncoding::Utf8;
             self.original_bytes = None;
             self.mixed_endings = false;
-            self.saved_text = text;
+            self.mark_text_saved(written.text_fingerprint);
             self.format_changed = false;
-            self.dirty_cache.set(None);
-            self.base = Some(Fingerprint::of(&bytes));
+            self.base = Some(written.fingerprint);
             self.disk_stamp = platform.file_stamp(path);
             self.seen_stamp = None;
             self.disk = DiskState::InSync;
@@ -610,23 +667,25 @@ impl Document {
         if self.read_only {
             return Err(self.read_only_error());
         }
-        let bytes = self.bytes_to_save();
-        platform.write_file(path, &bytes)?;
-        self.base = Some(Fingerprint::of(&bytes));
+        let mut written = None;
+        platform.write_file_with(path, &mut |out| {
+            written = Some(self.write_bytes(out)?);
+            Ok(())
+        })?;
+        let written = written.ok_or_else(nothing_written)?;
+        self.base = Some(written.fingerprint);
         // Our own write: remember the file as it is now, so the watcher does not take it for
         // someone else's change.
         self.disk_stamp = platform.file_stamp(path);
         self.seen_stamp = None;
         self.disk = DiskState::InSync;
-        let text = self.text();
-        if text != self.saved_text || self.format_changed {
+        if self.format_changed || !self.text_is_saved() {
             // The file now holds the encoded text: uniform endings, no original to keep.
             self.original_bytes = None;
             self.mixed_endings = false;
         }
-        self.saved_text = text;
+        self.mark_text_saved(written.text_fingerprint);
         self.format_changed = false;
-        self.dirty_cache.set(None);
         Ok(())
     }
 
@@ -652,6 +711,12 @@ impl Document {
     pub fn line_count(&self) -> usize {
         self.history.line_count()
     }
+}
+
+/// The error for a platform that reported a write done without asking for the bytes (never
+/// expected: every `write_file_with` hands its writer to the callback).
+fn nothing_written() -> io::Error {
+    io::Error::other("the platform wrote the file without asking for its bytes")
 }
 
 /// The last component of `path`, or the whole path when it has none.

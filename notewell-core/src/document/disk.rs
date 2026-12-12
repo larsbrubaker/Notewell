@@ -5,7 +5,7 @@
 //! Split out of `document.rs` (800-line cap); the fields it reads live there.
 
 use super::{DiskState, Document};
-use crate::encoding::LineEnding;
+use crate::encoding::{self, LineEnding};
 use crate::fingerprint::Fingerprint;
 use crate::platform::FileStamp;
 
@@ -67,33 +67,34 @@ impl Document {
         stamp: Option<FileStamp>,
         default_ending: LineEnding,
     ) {
-        let Some(path) = self.path.clone() else {
+        if self.path.is_none() {
             return;
-        };
-        let fresh = Document::from_bytes(path, bytes, default_ending);
+        }
+        // The text is made in the bytes' buffer, which becomes the editor's (no copy).
+        let loaded = encoding::load(bytes, default_ending);
+        let decoded = loaded.decoded;
         {
             let mut st = self.edit.borrow_mut();
             let (cursor, anchor) = (st.cursor, st.anchor);
-            st.text = fresh.saved_text.clone();
+            st.text = decoded.text;
             st.cursor = clamp_to_char(&st.text, cursor);
             st.anchor = clamp_to_char(&st.text, anchor);
             st.note_text_change();
         }
         // Undo must not lead back into the text the reload replaced.
         self.history.clear();
-        self.saved_text = fresh.saved_text;
-        self.encoding = fresh.encoding;
-        self.line_ending = fresh.line_ending;
-        self.mixed_endings = fresh.mixed_endings;
-        self.original_bytes = fresh.original_bytes;
-        self.read_only = fresh.read_only;
-        self.read_only_reason = fresh.read_only_reason;
-        self.base = fresh.base;
+        self.mark_text_saved(loaded.text_fingerprint);
+        self.encoding = decoded.encoding;
+        self.line_ending = decoded.line_ending;
+        self.mixed_endings = decoded.mixed_endings;
+        self.original_bytes = loaded.original;
+        self.read_only = decoded.read_only;
+        self.read_only_reason = decoded.read_only_reason;
+        self.base = Some(loaded.fingerprint);
         self.disk_stamp = stamp;
         self.seen_stamp = None;
         self.disk = DiskState::InSync;
         self.format_changed = false;
-        self.dirty_cache.set(None);
         self.reloads = self.reloads.wrapping_add(1);
         self.note_outside_edit();
     }
