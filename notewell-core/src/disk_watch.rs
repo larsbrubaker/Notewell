@@ -89,20 +89,21 @@ impl Workspace {
                 doc.note_change(stamp);
                 continue;
             }
-            let bytes = match platform.read_file(&path) {
-                Ok(bytes) => bytes,
-                Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                    doc.set_disk_stamp(None);
-                    if !doc.disk_state().is_missing() {
-                        doc.set_disk_state(DiskState::Deleted);
-                        report.deleted.push(doc.name().to_owned());
-                        report.any = true;
+            let bytes =
+                match platform.read_file_with_capacity(&path, &agg_gui::text_buffer_capacity) {
+                    Ok(bytes) => bytes,
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                        doc.set_disk_stamp(None);
+                        if !doc.disk_state().is_missing() {
+                            doc.set_disk_state(DiskState::Deleted);
+                            report.deleted.push(doc.name().to_owned());
+                            report.any = true;
+                        }
+                        continue;
                     }
-                    continue;
-                }
-                // Locked or unreadable for now: look again at the next check.
-                Err(_) => continue,
-            };
+                    // Locked or unreadable for now: look again at the next check.
+                    Err(_) => continue,
+                };
             let state = doc.disk_state();
             if doc.base_fingerprint() == Some(Fingerprint::of(&bytes)) {
                 // Touched but identical, back after a deletion, or changed back.
@@ -142,7 +143,7 @@ impl Workspace {
             return Ok(());
         };
         let stamp = platform.file_stamp(&path);
-        let bytes = platform.read_file(&path)?;
+        let bytes = platform.read_file_with_capacity(&path, &agg_gui::text_buffer_capacity)?;
         doc.reload_from_bytes(bytes, stamp, default_ending);
         self.version = self.version.wrapping_add(1);
         Ok(())

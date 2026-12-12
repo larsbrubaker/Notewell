@@ -1,7 +1,9 @@
 //! `NativePlatform`: the desktop half of `notewell_core::Platform`.
 //!
 //! Files through `std::fs` (saves are atomic: a temporary file beside the target, flushed to
-//! disk, then renamed over it, so a failed save never leaves a half-written file), folder
+//! disk, then renamed over it, so a failed save never leaves a half-written file; a document's
+//! save streams its encoded text into that file in chunks, `write_file_with`, and a document's
+//! file is read into a buffer with the room its editor keeps, `read_file_with_capacity`), folder
 //! listings sorted the way the sidebar shows them (`notewell_core::platform::sort_entries`),
 //! paths compared in their real form (`canonical_path`), file stamps (length and modified time,
 //! for noticing changes under open tabs) from the file's metadata, the OS open / folder / save dialogs
@@ -60,6 +62,26 @@ impl Platform for NativePlatform {
 
     fn write_file(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
         write_atomically(path, bytes)
+    }
+
+    fn read_file_with_capacity(
+        &self,
+        path: &Path,
+        capacity: &dyn Fn(usize) -> usize,
+    ) -> io::Result<Vec<u8>> {
+        let mut file = File::open(path)?;
+        let len = usize::try_from(file.metadata()?.len()).unwrap_or(usize::MAX);
+        let mut bytes = Vec::with_capacity(capacity(len).max(len));
+        file.read_to_end(&mut bytes)?;
+        Ok(bytes)
+    }
+
+    fn write_file_with(
+        &self,
+        path: &Path,
+        write: &mut dyn FnMut(&mut dyn Write) -> io::Result<()>,
+    ) -> io::Result<()> {
+        write_atomically_with(path, write)
     }
 
     /// See the module header.
@@ -190,6 +212,15 @@ impl Platform for NativePlatform {
 /// Windows too). A link is followed, so the file it points at is replaced and the link itself
 /// survives. On any failure the temporary file is removed and the target is untouched.
 pub fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_atomically_with(path, &mut |file| file.write_all(bytes))
+}
+
+/// [`write_atomically`] with the bytes `write` hands the temporary file, in as many pieces as
+/// it likes (a save streaming its text); an error from `write` fails the save like any other.
+pub fn write_atomically_with(
+    path: &Path,
+    write: &mut dyn FnMut(&mut dyn Write) -> io::Result<()>,
+) -> io::Result<()> {
     let target = match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_symlink() => std::fs::canonicalize(path)?,
         _ => path.to_path_buf(),
@@ -204,7 +235,7 @@ pub fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
     temp_name.push(name);
     temp_name.push(".notewell-tmp");
     let temp = target.with_file_name(temp_name);
-    let result = write_and_replace(&temp, &target, bytes);
+    let result = write_and_replace(&temp, &target, write);
     if result.is_err() {
         // Best effort: the temporary file does not exist when creating it was what failed.
         let _ = std::fs::remove_file(&temp);
@@ -212,9 +243,13 @@ pub fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
     result
 }
 
-fn write_and_replace(temp: &Path, target: &Path, bytes: &[u8]) -> io::Result<()> {
+fn write_and_replace(
+    temp: &Path,
+    target: &Path,
+    write: &mut dyn FnMut(&mut dyn Write) -> io::Result<()>,
+) -> io::Result<()> {
     let mut file = File::create(temp)?;
-    file.write_all(bytes)?;
+    write(&mut file)?;
     file.flush()?;
     file.sync_all()?;
     drop(file);
@@ -285,6 +320,48 @@ mod tests {
         assert!(!dir.join(".folder.notewell-tmp").exists());
         // A missing folder fails before anything is written.
         assert!(p.write_file(&dir.join("nowhere/a.txt"), b"x").is_err());
+        std::fs::remove_dir_all(&dir).expect("clean up");
+    }
+
+    #[test]
+    fn a_streamed_write_replaces_the_file_and_a_failed_one_leaves_it() {
+        let dir = scratch("atomic-stream");
+        let file = dir.join("big.txt");
+        let p = NativePlatform::new();
+        p.write_file(&file, b"original").expect("create");
+        let mut pieces = 0;
+        p.write_file_with(&file, &mut |out| {
+            for _ in 0..3 {
+                out.write_all(b"piece ")?;
+                pieces += 1;
+            }
+            Ok(())
+        })
+        .expect("streams");
+        assert_eq!(pieces, 3);
+        assert_eq!(std::fs::read(&file).expect("read"), b"piece piece piece ");
+        // A writer that fails halfway (a disk full, an encoding error) leaves the file whole.
+        let result = p.write_file_with(&file, &mut |out| {
+            out.write_all(b"half of")?;
+            Err(io::Error::other("disk full"))
+        });
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(&file).expect("read"), b"piece piece piece ");
+        assert!(!dir.join(".big.txt.notewell-tmp").exists());
+        std::fs::remove_dir_all(&dir).expect("clean up");
+    }
+
+    #[test]
+    fn a_read_with_capacity_has_the_room_asked_for() {
+        let dir = scratch("capacity");
+        let file = dir.join("a.txt");
+        let p = NativePlatform::new();
+        p.write_file(&file, &[b'x'; 1000]).expect("write");
+        let bytes = p
+            .read_file_with_capacity(&file, &|len| len * 2)
+            .expect("reads");
+        assert_eq!(bytes, vec![b'x'; 1000]);
+        assert!(bytes.capacity() >= 2000);
         std::fs::remove_dir_all(&dir).expect("clean up");
     }
 

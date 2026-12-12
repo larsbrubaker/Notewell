@@ -11,6 +11,13 @@
 //! and comparing [`Fingerprint`](crate::fingerprint::Fingerprint)s before anything is done
 //! about it, because a modified time alone can change without the bytes changing (a touch, a
 //! checkout) and can stay put while they do (coarse clocks).
+//!
+//! A document opens and saves its file without extra copies of a large text:
+//! [`Platform::read_file_with_capacity`] reads into a buffer already as large as the editor's
+//! buffer will be, so the text is made in it (`encoding/load.rs`), and
+//! [`Platform::write_file_with`] lets a save hand over the encoded text in chunks
+//! (`encoding/stream.rs`). Both have defaults over `read_file` and `write_file` (a reallocation,
+//! and the whole file in memory) for platforms where a copy costs nothing worth saving.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -49,6 +56,35 @@ pub trait Platform {
     /// held before (a failed save never leaves a half-written file). The native shell meets it
     /// by writing a temporary file beside the target and renaming it over the target.
     fn write_file(&self, path: &Path, bytes: &[u8]) -> io::Result<()>;
+    /// [`read_file`](Self::read_file) into a buffer with room for at least `capacity(len)`
+    /// bytes, `len` being the file's length, so whoever makes the file's text in the buffer
+    /// can keep it without growing it. The default reads, then grows the buffer (a copy).
+    fn read_file_with_capacity(
+        &self,
+        path: &Path,
+        capacity: &dyn Fn(usize) -> usize,
+    ) -> io::Result<Vec<u8>> {
+        let mut bytes = self.read_file(path)?;
+        let want = capacity(bytes.len());
+        if want > bytes.capacity() {
+            bytes.reserve_exact(want - bytes.len());
+        }
+        Ok(bytes)
+    }
+    /// [`write_file`](Self::write_file) with the bytes `write` hands the writer it is given, in
+    /// as many pieces as it likes, under the same contract: on `Ok` the file holds exactly
+    /// those bytes, on `Err` (the platform's or one `write` returns) what it held before. The
+    /// default gathers the bytes in memory and calls `write_file`; the native shell streams
+    /// them into its temporary file.
+    fn write_file_with(
+        &self,
+        path: &Path,
+        write: &mut dyn FnMut(&mut dyn io::Write) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let mut bytes = Vec::new();
+        write(&mut bytes)?;
+        self.write_file(path, &bytes)
+    }
     /// The stamp of the file at `path` (see [`FileStamp`]); `None` when there is no file there
     /// (or it is a folder, or it cannot be looked at).
     fn file_stamp(&self, path: &Path) -> Option<FileStamp>;
