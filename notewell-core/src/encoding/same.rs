@@ -12,7 +12,10 @@
 //! UTF-8 bodies are compared a piece at a time, each piece the bytes between two `'\r'`s,
 //! as one slice comparison. `'\r'` and `'\n'` are ASCII, which never belongs to a multi-byte
 //! sequence or to an invalid one, so lossy decoding piece by piece gives what lossy decoding
-//! the whole body gives; a piece is decoded lossily only when its bytes are not the text's.
+//! the whole body gives; a piece is decoded lossily only when its bytes are not the text's
+//! up to a `'\n'` or the text's end. That boundary is what makes the piece valid UTF-8: an
+//! invalid piece can still be a byte prefix of the text (`EF` or `EF BF` before the U+FFFD
+//! `EF BF BD` it decodes to), but never one that ends at a character boundary.
 //! UTF-16 bodies are decoded a character at a time and compared with the text's characters.
 
 use super::{detect_bom, TextEncoding};
@@ -59,9 +62,12 @@ fn utf8_decodes_to(body: &[u8], text: &str) -> bool {
 /// Whether `text` starts with what `piece` (bytes with no `'\r'`) decodes to, and if so how
 /// many bytes of `text` that is.
 fn piece_matches(piece: &[u8], text: &[u8]) -> Option<usize> {
-    if text.starts_with(piece) {
+    if text.starts_with(piece) && matches!(text.get(piece.len()), None | Some(b'\n')) {
         // The text is UTF-8 and the piece ends where the text has a break or ends, so the
-        // piece is valid UTF-8 and decodes to itself.
+        // piece is valid UTF-8 and decodes to itself. Without that boundary check an invalid
+        // piece ending in `EF` or `EF BF` would pass as a prefix of a U+FFFD's `EF BF BD`;
+        // such a piece, and a valid one followed by anything else, is left to the lossy
+        // comparison below, which reads a valid piece as itself too.
         return Some(piece.len());
     }
     // Bytes that do not decode are read as U+FFFD, as `String::from_utf8_lossy` reads them.
@@ -135,6 +141,11 @@ mod tests {
             b"bad \xC3 utf8\r\nok\n".to_vec(),
             b"bad \xC3\r\nbefore a break\n".to_vec(),
             b"\xE2\x82\r\xFF\xFE\n\xC3".to_vec(),
+            // Invalid bytes that are a prefix of U+FFFD's own encoding (`EF BF BD`).
+            b"\xEF".to_vec(),
+            b"x\xEF\r\n".to_vec(),
+            b"\xEF\xBF\r".to_vec(),
+            b"\xEF\xBF".to_vec(),
             "caf\u{e9} \u{1F642}\r\nx\n".as_bytes().to_vec(),
             vec![0xFF, 0xFE, 0x3D, 0xD8, b'\r', 0, b'a', 0],
             vec![0xFF, 0xFE, b'a', 0, b'\r', 0, b'\n', 0, b'b'],
@@ -177,6 +188,45 @@ mod tests {
             for other in others {
                 assert!(!decodes_to(&bytes, &other), "{bytes:?} is not {other:?}");
             }
+        }
+    }
+
+    /// A xorshift64 generator: deterministic, no dependency.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            let mut x = self.0;
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            self.0 = x;
+            x
+        }
+
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+    }
+
+    #[test]
+    fn random_bytes_decode_to_their_loaded_text() {
+        // Weighted toward line breaks, the bytes of U+FFFD (`EF BF BD`) and other lead and
+        // continuation bytes, where a piece's bytes can be a prefix of the text's without
+        // decoding to it.
+        const BYTES: &[u8] = &[
+            b'\r', b'\r', b'\n', b'\n', 0xEF, 0xEF, 0xBF, 0xBF, 0xBD, 0xBD, 0xBB, 0xC3, 0xE2, 0x82,
+            0xF0, 0x9F, 0x80, 0xFF, 0xFE, 0xC0, b'a', b'x', 0,
+        ];
+        let boms: [&[u8]; 4] = [b"", b"\xEF\xBB\xBF", b"\xFF\xFE", b"\xFE\xFF"];
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+        for _ in 0..20_000 {
+            let mut bytes = boms[rng.below(boms.len())].to_vec();
+            for _ in 0..rng.below(12) {
+                bytes.push(BYTES[rng.below(BYTES.len())]);
+            }
+            let text = load(bytes.clone(), LineEnding::Lf).decoded.text;
+            assert!(decodes_to(&bytes, &text), "{bytes:?} -> {text:?}");
         }
     }
 
