@@ -2465,6 +2465,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "siphasher",
  "web-time",
 ]
 

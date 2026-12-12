@@ -36,6 +36,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Find and replace (`notewell-core/src/search.rs`); builds for wasm32.
 regex = "1"
+# The keyed 128-bit digest of a document's text for its unsaved-changes mark
+# (`notewell-core/src/text_digest.rs`); already in the tree under usvg.
+siphasher = "1"
 
 # ---------------------------------------------------------------------------
 # Local development override — see CLAUDE.md "agg-gui is a path dependency".

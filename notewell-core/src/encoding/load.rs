@@ -7,11 +7,11 @@
 //! and makes the text in that same buffer:
 //!
 //! - UTF-8, with or without a BOM: the line breaks are counted first (counting loops the
-//!   compiler vectorises), then one pass over the bytes fingerprints them, fingerprints the text,
+//!   compiler vectorises), then one pass over the bytes fingerprints them, digests the text,
 //!   moves the text over the BOM and turns `"\r\n"` and a lone `'\r'` into `'\n'`, in place
 //!   (the text is never longer than the bytes). A file without a BOM or a `'\r'` is its own text,
-//!   so that pass only fingerprints, once. The buffer is then checked as UTF-8 and becomes the
-//!   text without a copy. Removing a `'\r'` before a `'\n'` or making a lone `'\r'` a `'\n'`
+//!   so that pass only fingerprints and digests it. The buffer is then checked as UTF-8 and
+//!   becomes the text without a copy. Removing a `'\r'` before a `'\n'` or making a lone `'\r'` a `'\n'`
 //!   changes no byte next to a multi-byte character into another, so the text is valid exactly
 //!   when the file's bytes are.
 //! - UTF-16: the text is a new buffer (it is not the bytes); the same pass normalises its breaks
@@ -20,9 +20,18 @@
 //! A file with mixed endings keeps its bytes for an unedited save (`document.rs`): for UTF-8
 //! that is the one copy of the file made here, taken before the text is made in the buffer.
 //! Bytes that are not valid UTF-8 are shown lossily (a copy), as [`decode`](super::decode) does.
+//!
+//! The file's bytes get the stable FNV [`Fingerprint`] the session stores; the text gets the
+//! keyed [`TextDigest`] the document's unsaved-changes mark compares (`text_digest.rs`). The
+//! digest is taken a block of [`DIGEST_BLOCK`] bytes at a time, of text the pass has just made
+//! and is still in the cache, as SipHash runs fastest on long pieces.
 
 use super::{detect_bom, Decoded, LineEnding, TextEncoding, INVALID_UTF8_REASON};
 use crate::fingerprint::{Fingerprint, FingerprintBuilder};
+use crate::text_digest::{TextDigest, TextDigestBuilder};
+
+/// The bytes of text digested at a time (see the module header).
+const DIGEST_BLOCK: usize = 64 * 1024;
 
 /// A file's bytes opened as text ([`load`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,8 +40,8 @@ pub struct Loaded {
     pub decoded: Decoded,
     /// The fingerprint of the file's bytes.
     pub fingerprint: Fingerprint,
-    /// The fingerprint of `decoded.text`.
-    pub text_fingerprint: Fingerprint,
+    /// The digest of `decoded.text`.
+    pub text_digest: TextDigest,
     /// The file's bytes, kept for a file with mixed line endings only.
     pub original: Option<Vec<u8>>,
 }
@@ -48,21 +57,20 @@ pub fn load(mut bytes: Vec<u8>, default_ending: LineEnding) -> Loaded {
             let original = stats.mixed().then(|| bytes.clone());
             let mut file = FingerprintBuilder::new();
             file.write(&bytes[..bom]);
-            let (file, text_fingerprint) =
-                normalize_in_place(&mut bytes, bom, Some(file), stats.cr > 0);
-            let (text, text_fingerprint, reason) = match String::from_utf8(bytes) {
-                Ok(text) => (text, text_fingerprint, None),
+            let text_digest = normalize_in_place(&mut bytes, bom, Some(&mut file), stats.cr > 0);
+            let (text, text_digest, reason) = match String::from_utf8(bytes) {
+                Ok(text) => (text, text_digest, None),
                 Err(err) => {
                     let lossy = String::from_utf8_lossy(err.as_bytes()).into_owned();
-                    let fingerprint = Fingerprint::of(lossy.as_bytes());
-                    (lossy, fingerprint, Some(INVALID_UTF8_REASON))
+                    let digest = TextDigest::of(lossy.as_bytes());
+                    (lossy, digest, Some(INVALID_UTF8_REASON))
                 }
             };
             let text = with_headroom(text);
             Loaded {
                 decoded: decoded(text, encoding, stats, default_ending, reason),
-                fingerprint: file.unwrap_or(text_fingerprint),
-                text_fingerprint,
+                fingerprint: file.finish(),
+                text_digest,
                 original,
             }
         }
@@ -73,7 +81,7 @@ pub fn load(mut bytes: Vec<u8>, default_ending: LineEnding) -> Loaded {
                 super::decode_utf16(body, encoding == TextEncoding::Utf16Le, capacity);
             let mut text = text.into_bytes();
             let stats = count_endings(&text);
-            let (_, text_fingerprint) = normalize_in_place(&mut text, 0, None, stats.cr > 0);
+            let text_digest = normalize_in_place(&mut text, 0, None, stats.cr > 0);
             // Only '\r' bytes were removed or replaced: the text is still UTF-8.
             let text = match String::from_utf8(text) {
                 Ok(text) => text,
@@ -83,7 +91,7 @@ pub fn load(mut bytes: Vec<u8>, default_ending: LineEnding) -> Loaded {
             Loaded {
                 decoded: decoded(with_headroom(text), encoding, stats, default_ending, reason),
                 fingerprint,
-                text_fingerprint,
+                text_digest,
                 original,
             }
         }
@@ -188,24 +196,31 @@ fn count_two(bytes: &[u8], a: u8, b: u8) -> (usize, usize) {
 
 /// Make `bytes[from..]` the text at the start of `bytes`: every `"\r\n"` and lone `'\r'` a
 /// `'\n'` (only when `has_cr`), the buffer truncated to it. In the same pass, `file` (a
-/// fingerprint of the bytes before `from`) takes in the bytes from `from` on as they were; the
-/// text's fingerprint is returned beside it. When nothing moves (`from` is 0 and there is no
-/// `'\r'`) the text is the bytes, and they are fingerprinted once, for both.
+/// fingerprint of the bytes before `from`) takes in the bytes from `from` on as they were, and
+/// the text is digested a block at a time as it is made; the text's digest is returned. When
+/// nothing moves (`from` is 0 and there is no `'\r'`) the text is the bytes, and each block is
+/// fingerprinted and digested in turn.
 fn normalize_in_place(
     bytes: &mut Vec<u8>,
     from: usize,
-    file: Option<FingerprintBuilder>,
+    file: Option<&mut FingerprintBuilder>,
     has_cr: bool,
-) -> (Option<Fingerprint>, Fingerprint) {
+) -> TextDigest {
+    let mut text = TextDigestBuilder::new();
     if from == 0 && !has_cr {
-        let text = Fingerprint::of(bytes);
-        return (file.map(|_| text), text);
+        let mut file = file;
+        for block in bytes.chunks(DIGEST_BLOCK) {
+            if let Some(file) = file.as_deref_mut() {
+                file.write(block);
+            }
+            text.write(block);
+        }
+        return text.finish();
     }
-    let mut text = FingerprintBuilder::new();
     let len = bytes.len();
-    let (mut read, mut write) = (from, 0);
+    let (mut read, mut write, mut digested) = (from, 0, 0);
     match file {
-        Some(mut file) => {
+        Some(file) => {
             while read < len {
                 let b = bytes[read];
                 file.push(b);
@@ -219,12 +234,16 @@ fn normalize_in_place(
                 } else {
                     b
                 };
-                text.push(out);
                 bytes[write] = out;
                 write += 1;
+                if write - digested == DIGEST_BLOCK {
+                    text.write(&bytes[digested..write]);
+                    digested = write;
+                }
             }
+            text.write(&bytes[digested..write]);
             bytes.truncate(write);
-            (Some(file.finish()), text.finish())
+            text.finish()
         }
         None => {
             while read < len {
@@ -238,12 +257,16 @@ fn normalize_in_place(
                 } else {
                     b
                 };
-                text.push(out);
                 bytes[write] = out;
                 write += 1;
+                if write - digested == DIGEST_BLOCK {
+                    text.write(&bytes[digested..write]);
+                    digested = write;
+                }
             }
+            text.write(&bytes[digested..write]);
             bytes.truncate(write);
-            (None, text.finish())
+            text.finish()
         }
     }
 }
@@ -289,8 +312,8 @@ mod tests {
                 assert_eq!(loaded.decoded, decode(&bytes, default), "{bytes:?}");
                 assert_eq!(loaded.fingerprint, Fingerprint::of(&bytes), "{bytes:?}");
                 assert_eq!(
-                    loaded.text_fingerprint,
-                    Fingerprint::of(loaded.decoded.text.as_bytes()),
+                    loaded.text_digest,
+                    TextDigest::of(loaded.decoded.text.as_bytes()),
                     "{bytes:?}"
                 );
                 assert_eq!(

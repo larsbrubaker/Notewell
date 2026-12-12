@@ -7,6 +7,7 @@
 //! Modules, bottom up:
 //! - [`encoding`] — file bytes to text and back, byte for byte (BOMs, UTF-16, line endings).
 //! - [`fingerprint`] — a stable length-and-hash identity of a file's bytes.
+//! - [`text_digest`] — a keyed digest of a document's text, for its unsaved-changes mark.
 //! - [`language`] — the language of a file from its name.
 //! - [`highlight`] — the syntax highlighter (line by line, carrying state between lines) and
 //!   its light/dark palette, ready for `agg_gui::TextArea::with_stateful_highlighter`.
@@ -41,6 +42,7 @@ pub mod recent;
 pub mod samples;
 pub mod search;
 pub mod session;
+pub mod text_digest;
 pub mod ui;
 pub mod web_keys;
 pub mod workspace;

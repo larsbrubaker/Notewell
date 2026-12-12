@@ -7,10 +7,13 @@
 //! releases), and it needs no dependency. It is not a cryptographic hash; it only has to notice
 //! that a file was edited elsewhere.
 //!
-//! The document also fingerprints its text, to tell whether text written over it from outside
-//! the editor is the text last saved (`document.rs`). Opening and saving go over every byte
-//! once, so they fingerprint as they go: [`FingerprintBuilder`] takes the bytes in pieces and
-//! gives what [`Fingerprint::of`] gives for them all at once.
+//! The document fingerprints the bytes it last read from or wrote to its file (its base, which
+//! the disk watcher and the session compare with the file). It does not use a fingerprint to
+//! tell whether its text is the text last saved: anyone can find two texts with the same fixed
+//! FNV hash, so the unsaved-changes mark uses a keyed digest instead (`text_digest.rs`).
+//! Opening and saving go over every byte once, so they fingerprint as they go:
+//! [`FingerprintBuilder`] takes the bytes in pieces and gives what [`Fingerprint::of`] gives
+//! for them all at once.
 
 use serde::{Deserialize, Serialize};
 

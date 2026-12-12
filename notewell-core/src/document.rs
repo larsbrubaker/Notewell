@@ -26,15 +26,15 @@
 //!   [`SaveError::ChangedOnDisk`], so the UI can ask before overwriting; so is a save over a
 //!   change the watcher has not seen yet, since every save looks at the file first.
 //!
-//! Dirtiness needs no copy of the saved text: the document keeps its fingerprint and the
+//! Dirtiness needs no copy of the saved text: the document keeps its keyed digest and the
 //! history revisions known to hold it (`document/saved.rs`), so the per-frame check is cheap and
 //! undoing back to the save shows the document clean.
 //!
 //! Opening and saving a large file make no copies of its text beyond the editor's own buffer:
 //! the file is read into a buffer as large as the editor's will be and its text made there
 //! (`encoding::load`), and a save hands the encoded text to the platform in chunks
-//! (`encoding::write_encoded`, `Platform::write_file_with`), fingerprinting the bytes and the
-//! text in the same pass.
+//! (`encoding::write_encoded`, `Platform::write_file_with`), fingerprinting the bytes and
+//! digesting the text in the same pass.
 
 use std::cell::{Cell, RefCell};
 use std::fmt;
@@ -49,6 +49,7 @@ use crate::encoding::{self, LineEnding, TextEncoding, Written};
 use crate::fingerprint::Fingerprint;
 use crate::language::Language;
 use crate::platform::{same_file_path, FileStamp, Platform};
+use crate::text_digest::TextDigest;
 
 mod disk;
 mod saved;
@@ -153,7 +154,7 @@ pub struct Document {
     edit: Rc<RefCell<TextEditState>>,
     /// The editor's undo steps and scroll position, bound to `edit`.
     history: TextAreaHistory,
-    /// The text last loaded or saved, as a fingerprint and the revisions that hold it.
+    /// The text last loaded or saved, as a digest and the revisions that hold it.
     saved: SavedText,
     encoding: TextEncoding,
     line_ending: LineEnding,
@@ -223,13 +224,7 @@ impl Document {
         let language = Language::from_path(&path);
         let name = file_name_of(&path);
         let decoded = loaded.decoded;
-        let mut doc = Document::blank(
-            Some(path),
-            name,
-            decoded.text,
-            loaded.text_fingerprint,
-            language,
-        );
+        let mut doc = Document::blank(Some(path), name, decoded.text, loaded.text_digest, language);
         doc.base = Some(loaded.fingerprint);
         doc.encoding = decoded.encoding;
         doc.line_ending = decoded.line_ending;
@@ -251,7 +246,7 @@ impl Document {
             None,
             format!("Untitled-{n}"),
             String::new(),
-            Fingerprint::of(b""),
+            TextDigest::of(b""),
             Language::Plain,
         );
         doc.line_ending = ending;
@@ -272,7 +267,7 @@ impl Document {
             .map_or_else(|| untitled_name.to_owned(), file_name_of);
         let language = path.as_deref().map_or(Language::Plain, Language::from_path);
         let missing_file = path.is_some();
-        let mut doc = Document::blank(path, name, String::new(), Fingerprint::of(b""), language);
+        let mut doc = Document::blank(path, name, String::new(), TextDigest::of(b""), language);
         doc.encoding = encoding;
         doc.line_ending = line_ending;
         doc.format_changed = missing_file;
@@ -298,7 +293,7 @@ impl Document {
             None => {
                 let name = file_name_of(&path);
                 let language = Language::from_path(&path);
-                let empty = Fingerprint::of(b"");
+                let empty = TextDigest::of(b"");
                 let mut doc = Document::blank(Some(path), name, String::new(), empty, language);
                 doc.encoding = encoding;
                 doc.line_ending = line_ending;
@@ -310,12 +305,12 @@ impl Document {
         doc
     }
 
-    /// A document of `text`, whose fingerprint is `text_fingerprint`, as loaded or saved.
+    /// A document of `text`, whose digest is `text_digest`, as loaded or saved.
     fn blank(
         path: Option<PathBuf>,
         name: String,
         mut text: String,
-        text_fingerprint: Fingerprint,
+        text_digest: TextDigest,
         language: Language,
     ) -> Document {
         // The buffer gets the room the editor keeps for edits, so the first keystroke into a
@@ -329,7 +324,7 @@ impl Document {
         };
         let edit = Rc::new(RefCell::new(edit));
         let history = TextAreaHistory::new(Rc::clone(&edit));
-        let saved = SavedText::new(text_fingerprint, history.revision());
+        let saved = SavedText::new(text_digest, history.revision());
         Document {
             id: NEXT_DOCUMENT_ID.fetch_add(1, Ordering::Relaxed),
             path,
@@ -546,7 +541,7 @@ impl Document {
                 out.write_all(original)?;
                 Ok(Written {
                     fingerprint: Fingerprint::of(original),
-                    text_fingerprint: self.saved_text_fingerprint(),
+                    text_digest: self.saved_text_digest(),
                 })
             }
             _ => {
@@ -649,7 +644,7 @@ impl Document {
             self.encoding = TextEncoding::Utf8;
             self.original_bytes = None;
             self.mixed_endings = false;
-            self.mark_text_saved(written.text_fingerprint);
+            self.mark_text_saved(written.text_digest);
             self.format_changed = false;
             self.base = Some(written.fingerprint);
             self.disk_stamp = platform.file_stamp(path);
@@ -688,7 +683,7 @@ impl Document {
             self.original_bytes = None;
             self.mixed_endings = false;
         }
-        self.mark_text_saved(written.text_fingerprint);
+        self.mark_text_saved(written.text_digest);
         self.format_changed = false;
         Ok(())
     }

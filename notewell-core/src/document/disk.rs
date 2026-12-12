@@ -83,7 +83,7 @@ impl Document {
         }
         // Undo must not lead back into the text the reload replaced.
         self.history.clear();
-        self.mark_text_saved(loaded.text_fingerprint);
+        self.mark_text_saved(loaded.text_digest);
         self.encoding = decoded.encoding;
         self.line_ending = decoded.line_ending;
         self.mixed_endings = decoded.mixed_endings;

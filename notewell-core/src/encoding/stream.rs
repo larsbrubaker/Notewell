@@ -5,14 +5,16 @@
 //! [`write_encoded`] walks the text once and hands the writer the BOM, then the encoded bytes in
 //! chunks of [`CHUNK`] bytes, each line break written as the chosen ending (a `'\n'`, and
 //! defensively a `"\r\n"` or a lone `'\r'`, as [`encode`](super::encode) treats them). In the
-//! same pass it fingerprints the bytes written (the document's base, `fingerprint.rs`) and the
-//! text (what the document compares later writes with). UTF-8 text with no `'\r'` saved with LF
-//! is written as it is, in chunks of itself, and fingerprinted once for both.
+//! same pass it fingerprints the bytes written (the document's base, `fingerprint.rs`) and
+//! digests the text (what the document's unsaved-changes mark compares later texts with,
+//! `text_digest.rs`), the text a chunk's worth at a time. UTF-8 text with no `'\r'` saved with
+//! LF is written as it is, in chunks of itself, each fingerprinted and digested in turn.
 
 use std::io::{self, Write};
 
 use super::{LineEnding, TextEncoding};
 use crate::fingerprint::{Fingerprint, FingerprintBuilder};
+use crate::text_digest::{TextDigest, TextDigestBuilder};
 
 /// The bytes handed to the writer at a time.
 pub const CHUNK: usize = 64 * 1024;
@@ -22,8 +24,8 @@ pub const CHUNK: usize = 64 * 1024;
 pub struct Written {
     /// The fingerprint of every byte written.
     pub fingerprint: Fingerprint,
-    /// The fingerprint of the text.
-    pub text_fingerprint: Fingerprint,
+    /// The digest of the text.
+    pub text_digest: TextDigest,
 }
 
 /// Write `text` to `out` as `encoding` with `line_ending` (see the module header): the same
@@ -43,17 +45,19 @@ pub fn write_encoded(
         file,
         out,
     };
-    let text_fingerprint = match encoding {
+    let text_digest = match encoding {
         TextEncoding::Utf8 | TextEncoding::Utf8Bom => {
             let as_is = line_ending == LineEnding::Lf && !text.as_bytes().contains(&b'\r');
             if as_is && bom.is_empty() {
-                let fingerprint = Fingerprint::of(text.as_bytes());
+                let mut digest = TextDigestBuilder::new();
                 for piece in text.as_bytes().chunks(CHUNK) {
+                    chunk.file.write(piece);
+                    digest.write(piece);
                     chunk.out.write_all(piece)?;
                 }
                 return Ok(Written {
-                    fingerprint,
-                    text_fingerprint: fingerprint,
+                    fingerprint: chunk.file.finish(),
+                    text_digest: digest.finish(),
                 });
             }
             write_utf8(text, line_ending, &mut chunk)?
@@ -65,13 +69,13 @@ pub fn write_encoded(
                 line_ending,
                 &mut chunk,
             )?;
-            Fingerprint::of(text.as_bytes())
+            TextDigest::of(text.as_bytes())
         }
     };
     chunk.flush()?;
     Ok(Written {
         fingerprint: chunk.file.finish(),
-        text_fingerprint,
+        text_digest,
     })
 }
 
@@ -105,24 +109,23 @@ impl Chunk<'_> {
     }
 }
 
-/// The UTF-8 bytes of `text` with each break as `line_ending`; returns the text's fingerprint.
+/// The UTF-8 bytes of `text` with each break as `line_ending`; returns the text's digest,
+/// taken a [`CHUNK`] of text at a time behind the walk.
 fn write_utf8(
     text: &str,
     line_ending: LineEnding,
     chunk: &mut Chunk<'_>,
-) -> io::Result<Fingerprint> {
+) -> io::Result<TextDigest> {
     let ending = line_ending.as_str().as_bytes();
-    let mut fingerprint = FingerprintBuilder::new();
+    let mut digest = TextDigestBuilder::new();
     let bytes = text.as_bytes();
-    let mut i = 0;
+    let (mut i, mut digested) = (0, 0);
     while i < bytes.len() {
         let b = bytes[i];
-        fingerprint.push(b);
         i += 1;
         match b {
             b'\r' => {
                 if bytes.get(i) == Some(&b'\n') {
-                    fingerprint.push(b'\n');
                     i += 1;
                 }
                 ending.iter().for_each(|&e| chunk.push(e));
@@ -131,8 +134,13 @@ fn write_utf8(
             _ => chunk.push(b),
         }
         chunk.maybe_flush()?;
+        if i - digested >= CHUNK {
+            digest.write(&bytes[digested..i]);
+            digested = i;
+        }
     }
-    Ok(fingerprint.finish())
+    digest.write(&bytes[digested..]);
+    Ok(digest.finish())
 }
 
 /// The UTF-16 code units of `text` with each break as `line_ending`, in the byte order asked.
@@ -208,7 +216,7 @@ mod tests {
                 let bytes = pieces.0.concat();
                 assert_eq!(bytes, super::super::encode(&text, encoding, ending));
                 assert_eq!(written.fingerprint, Fingerprint::of(&bytes));
-                assert_eq!(written.text_fingerprint, Fingerprint::of(text.as_bytes()));
+                assert_eq!(written.text_digest, TextDigest::of(text.as_bytes()));
             }
         }
     }
@@ -220,7 +228,8 @@ mod tests {
         let written =
             write_encoded(&text, TextEncoding::Utf8, LineEnding::Lf, &mut pieces).expect("w");
         assert_eq!(pieces.0.concat(), text.as_bytes());
-        assert_eq!(written.fingerprint, written.text_fingerprint);
+        assert_eq!(written.fingerprint, Fingerprint::of(text.as_bytes()));
+        assert_eq!(written.text_digest, TextDigest::of(text.as_bytes()));
     }
 
     #[test]
