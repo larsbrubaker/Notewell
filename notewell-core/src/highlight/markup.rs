@@ -34,7 +34,10 @@ pub(super) fn markdown(line: &str, state: LineState, out: &mut Spans) -> LineSta
         out.push(0, line.len(), TokenKind::Code);
         return state;
     }
-    markdown_line(line, out);
+    // Headings, lists, links and emphasis only colour the line; a state-only scan skips them.
+    if out.records() {
+        markdown_line(line, out);
+    }
     match rest.bytes().next() {
         Some(fence @ (b'`' | b'~')) if fence_indent => {
             let run = rest.bytes().take_while(|b| *b == fence).count();

@@ -5,10 +5,17 @@
 //! file; this catches that. It runs Notewell's own sources (`samples.rs`, which the web demo
 //! shows) and a small realistic snippet per language. The construct-by-construct cases live in
 //! `highlighting_state.rs`.
+//!
+//! The same texts, random edits of them and random text check the state-only scan the editor
+//! runs over the lines it does not paint (`next_state_from`, the highlighter's `next_state`):
+//! for every language, line by line, it must find the state `highlight_line_from` ends in.
 
 use std::path::Path;
 
-use notewell_core::highlight::{highlight_line_from, LineState};
+use agg_gui::StatefulHighlighter;
+use notewell_core::highlight::{
+    highlight_line_from, next_state_from, LineState, SyntaxHighlighter,
+};
 use notewell_core::samples::SAMPLE_FILES;
 use notewell_core::Language;
 
@@ -308,31 +315,34 @@ code
 ~~~
 "#;
 
+/// Every snippet above: `(language, name, text)`.
+const SNIPPETS: [(Language, &str, &str); 21] = [
+    (Language::Rust, "Rust", RUST),
+    (Language::C, "C", C),
+    (Language::Cpp, "C++", CPP),
+    (Language::CSharp, "C#", CSHARP),
+    (Language::Java, "Java", JAVA),
+    (Language::JavaScript, "JavaScript", JAVASCRIPT),
+    (Language::TypeScript, "TypeScript", TYPESCRIPT),
+    (Language::Python, "Python", PYTHON),
+    (Language::Go, "Go", GO),
+    (Language::Shell, "Shell", SHELL),
+    (Language::Shell, "Makefile", MAKEFILE),
+    (Language::Shell, "Dockerfile", DOCKERFILE),
+    (Language::PowerShell, "PowerShell", POWERSHELL),
+    (Language::Sql, "SQL", SQL),
+    (Language::Html, "HTML", HTML),
+    (Language::Xml, "XML", XML),
+    (Language::Css, "CSS", CSS),
+    (Language::Json, "JSON", JSON),
+    (Language::Yaml, "YAML", YAML),
+    (Language::Toml, "TOML", TOML),
+    (Language::Markdown, "Markdown", MARKDOWN),
+];
+
 #[test]
 fn realistic_snippets_end_in_code() {
-    let snippets = [
-        (Language::Rust, "Rust", RUST),
-        (Language::C, "C", C),
-        (Language::Cpp, "C++", CPP),
-        (Language::CSharp, "C#", CSHARP),
-        (Language::Java, "Java", JAVA),
-        (Language::JavaScript, "JavaScript", JAVASCRIPT),
-        (Language::TypeScript, "TypeScript", TYPESCRIPT),
-        (Language::Python, "Python", PYTHON),
-        (Language::Go, "Go", GO),
-        (Language::Shell, "Shell", SHELL),
-        (Language::Shell, "Makefile", MAKEFILE),
-        (Language::Shell, "Dockerfile", DOCKERFILE),
-        (Language::PowerShell, "PowerShell", POWERSHELL),
-        (Language::Sql, "SQL", SQL),
-        (Language::Html, "HTML", HTML),
-        (Language::Xml, "XML", XML),
-        (Language::Css, "CSS", CSS),
-        (Language::Json, "JSON", JSON),
-        (Language::Yaml, "YAML", YAML),
-        (Language::Toml, "TOML", TOML),
-        (Language::Markdown, "Markdown", MARKDOWN),
-    ];
+    let snippets = SNIPPETS;
     for (lang, name, text) in snippets {
         assert_ends_in_code(lang, name, text);
     }
@@ -342,5 +352,135 @@ fn realistic_snippets_end_in_code() {
             lang == Language::Plain || snippets.iter().any(|(l, _, _)| *l == lang),
             "no snippet for {lang:?}"
         );
+    }
+}
+
+/// Thread `text` through `lang` line by line, checking at each line that the state-only scan
+/// finds the state highlighting ends in, from the same state.
+fn assert_next_state_matches(lang: Language, name: &str, text: &str) {
+    let mut state = LineState::Code;
+    for (n, line) in text.split('\n').enumerate() {
+        let after = highlight_line_from(lang, line, state).1;
+        assert_eq!(
+            next_state_from(lang, line, state),
+            after,
+            "{name} as {lang:?}, line {n} {line:?} entered in {state:?}"
+        );
+        state = after;
+    }
+}
+
+/// A small deterministic generator (xorshift), so a failure replays.
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % n.max(1) as u64) as usize
+    }
+}
+
+#[test]
+fn the_state_only_scan_ends_where_highlighting_ends() {
+    // Every snippet and sample file in every language (a text in another language's
+    // tokenizer reaches states its own never does).
+    let texts = SNIPPETS
+        .iter()
+        .map(|(_, name, text)| (*name, *text))
+        .chain(SAMPLE_FILES.iter().map(|(path, text)| (*path, *text)));
+    for (name, text) in texts {
+        for lang in Language::ALL {
+            assert_next_state_matches(lang, name, text);
+        }
+    }
+    // The adapter the editor installs answers with the same scan.
+    for (lang, name, text) in SNIPPETS {
+        let highlighter = SyntaxHighlighter::new(lang);
+        let mut state = LineState::Code;
+        for line in text.split('\n') {
+            let (_, after) = highlighter.highlight_line(line, &state);
+            assert_eq!(
+                highlighter.next_state(line, &state),
+                after,
+                "{name}: {line:?}"
+            );
+            state = after;
+        }
+    }
+    // Random edits of the snippets: delimiters, quotes, escapes and line breaks put in or
+    // taken out, every language checked after each.
+    let pieces = [
+        "/*",
+        "*/",
+        "\"",
+        "'",
+        "`",
+        "\\",
+        "\n",
+        "\"\"\"",
+        "'''",
+        "#",
+        "//",
+        "<!--",
+        "-->",
+        "<<EOF\n",
+        "\nEOF\n",
+        "@\"",
+        "\"@",
+        "r#\"",
+        "\"#",
+        "R\"x(",
+        ")x\"",
+        "${",
+        "}",
+        "```\n",
+        "<script>",
+        "</script>",
+        "<![CDATA[",
+        "]]>",
+        "$'",
+        "é",
+        "漢",
+        " ",
+        "x",
+    ];
+    let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+    for (_, name, snippet) in SNIPPETS {
+        let mut text = snippet.to_owned();
+        for round in 0..40 {
+            let bounds: Vec<usize> = (0..=text.len())
+                .filter(|&i| text.is_char_boundary(i))
+                .collect();
+            let at = bounds[rng.below(bounds.len())];
+            if rng.below(3) == 0 {
+                let end = bounds
+                    [(bounds.partition_point(|&b| b <= at) + rng.below(6)).min(bounds.len() - 1)];
+                text.replace_range(at..end.max(at), "");
+            } else {
+                text.insert_str(at, pieces[rng.below(pieces.len())]);
+            }
+            for lang in Language::ALL {
+                assert_next_state_matches(lang, &format!("{name} edit {round}"), &text);
+            }
+        }
+    }
+    // Random text from an alphabet of delimiters.
+    let alphabet: Vec<char> = concat!(
+        "abc_09 \t.\"'`\\/*#<>!?-[](){}:;=,$@&~r\n\n",
+        "\"\"\"''''//**##<!--->]]>```~~~",
+        "é漢字🙂",
+    )
+    .chars()
+    .collect();
+    for n in 0..300 {
+        let len = rng.below(400);
+        let text: String = (0..len)
+            .map(|_| alphabet[rng.below(alphabet.len())])
+            .collect();
+        for lang in Language::ALL {
+            assert_next_state_matches(lang, &format!("random text {n}"), &text);
+        }
     }
 }

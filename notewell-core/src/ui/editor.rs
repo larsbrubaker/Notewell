@@ -250,6 +250,12 @@ impl StatefulHighlighter for LanguageHighlighter {
         self.inner.highlight_line(line, state_in)
     }
 
+    /// The inner highlighter's state-only scan: without this the area would get the default,
+    /// which highlights the line and drops its spans.
+    fn next_state(&self, line: &str, state_in: &Self::State) -> Self::State {
+        self.inner.next_state(line, state_in)
+    }
+
     fn revision(&self) -> u64 {
         self.revision.wrapping_add(self.inner.revision())
     }

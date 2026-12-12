@@ -367,8 +367,11 @@ fn scan(
             if let Some(found) = literals::prefixed_string(spec, line, word, i, end, out) {
                 carry!(found);
             }
-            if let Some(kind) = classify_word(spec, word) {
-                out.push(i, end, kind);
+            // Keyword or type only colours the word; a state-only scan skips the lookup.
+            if out.records() {
+                if let Some(kind) = classify_word(spec, word) {
+                    out.push(i, end, kind);
+                }
             }
             i = end;
             continue;

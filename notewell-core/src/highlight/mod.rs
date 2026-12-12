@@ -12,13 +12,21 @@
 //! and SQL quotes, shell heredocs, PowerShell here-strings, TOML multi-line strings, CDATA,
 //! HTML `<script>`/`<style>` raw text, and Markdown fenced code.
 //!
+//! [`next_state_from`] is the same walk for the state alone: the editor calls it (through
+//! [`StatefulHighlighter::next_state`]) for every line it passes without painting, such as the
+//! lines above the view on a jump to the end of a large file. It runs the same tokenizers into a
+//! sink that keeps no spans (`Spans::state_only`), and they skip the work that only colours
+//! (keyword lookups, Markdown's inline markup, YAML, which carries no state), so the state it
+//! finds is the one [`highlight_line_from`] finds (`tests/highlighting_ends_in_code.rs` checks
+//! that for every language).
+//!
 //! [`highlight_line`] tokenizes a line with no context. Where a line could be the middle of a
 //! comment, it guesses from its look instead (a C-like line starting `*` or `*/`, an HTML line
 //! closing `-->`). [`highlighter_for`] is the stateless per-row closure built on it.
 //!
 //! Layout of the module:
-//! - this file: [`TokenKind`], [`Span`], [`highlight_line`] and [`highlight_line_from`]
-//!   (dispatch by [`Language`]), [`SyntaxPalette`], [`SyntaxHighlighter`] and
+//! - this file: [`TokenKind`], [`Span`], [`highlight_line`], [`highlight_line_from`] and
+//!   [`next_state_from`] (dispatch by [`Language`]), [`SyntaxPalette`], [`SyntaxHighlighter`] and
 //!   [`highlighter_for`] (the `TextArea` adapters), and the small byte scanners the tokenizers
 //!   share;
 //! - `state.rs`: [`LineState`] and the scanners that carry a comment or string across lines;
@@ -124,6 +132,13 @@ pub fn highlight_line_from(lang: Language, line: &str, state: LineState) -> (Vec
     tokenize_line(lang, line, state, false)
 }
 
+/// The state the next line starts in after one line of `lang` source that starts in `state`:
+/// exactly the state [`highlight_line_from`] returns, found without making its spans (see the
+/// module header).
+pub fn next_state_from(lang: Language, line: &str, state: LineState) -> LineState {
+    tokenize_into(lang, line, state, false, &mut Spans::state_only())
+}
+
 fn tokenize_line(
     lang: Language,
     line: &str,
@@ -131,24 +146,38 @@ fn tokenize_line(
     guess: bool,
 ) -> (Vec<Span>, LineState) {
     let mut out = Spans::default();
-    let after = match lang {
+    let after = tokenize_into(lang, line, state, guess, &mut out);
+    (out.spans, after)
+}
+
+/// Tokenize one line into `out`; returns the state the next line starts in.
+fn tokenize_into(
+    lang: Language,
+    line: &str,
+    state: LineState,
+    guess: bool,
+    out: &mut Spans,
+) -> LineState {
+    match lang {
         Language::Plain => LineState::Code,
-        Language::Markdown => markup::markdown(line, state, &mut out),
-        Language::Html => markup::html(line, state, guess, true, &mut out),
-        Language::Xml => markup::html(line, state, guess, false, &mut out),
-        Language::Json => data::json(line, state, &mut out),
+        Language::Markdown => markup::markdown(line, state, out),
+        Language::Html => markup::html(line, state, guess, true, out),
+        Language::Xml => markup::html(line, state, guess, false, out),
+        Language::Json => data::json(line, state, out),
         Language::Yaml => {
-            data::yaml(line, &mut out);
+            // YAML carries nothing to the next line: only its colours need the scan.
+            if out.records() {
+                data::yaml(line, out);
+            }
             LineState::Code
         }
-        Language::Toml => data::toml(line, state, &mut out),
-        Language::Css => data::css(line, state, guess, &mut out),
+        Language::Toml => data::toml(line, state, out),
+        Language::Css => data::css(line, state, guess, out),
         code => match clike::spec_for(code) {
-            Some(spec) => clike::tokenize(spec, line, state, guess, &mut out),
+            Some(spec) => clike::tokenize(spec, line, state, guess, out),
             None => LineState::Code,
         },
-    };
-    (out.0, after)
+    }
 }
 
 /// The colour of each [`TokenKind`] for one theme.
@@ -263,6 +292,10 @@ impl StatefulHighlighter for SyntaxHighlighter {
             .collect();
         (runs, state)
     }
+
+    fn next_state(&self, line: &str, state_in: &LineState) -> LineState {
+        next_state_from(self.lang, line, *state_in)
+    }
 }
 
 /// A stateless per-row highlighter for `TextArea::with_highlighter` (no line context; see
@@ -283,14 +316,41 @@ pub fn highlighter_for(lang: Language) -> impl Fn(&str) -> Vec<(usize, usize, Co
 // Shared scanning helpers (byte offsets; every return value is a char boundary)
 // ---------------------------------------------------------------------------
 
-/// The span list a tokenizer appends to, in order. Empty ranges are dropped.
-#[derive(Default)]
-pub(crate) struct Spans(Vec<Span>);
+/// The span list a tokenizer appends to, in order. Empty ranges are dropped. A
+/// [`state_only`](Spans::state_only) list keeps nothing, for [`next_state_from`].
+pub(crate) struct Spans {
+    spans: Vec<Span>,
+    record: bool,
+}
+
+impl Default for Spans {
+    fn default() -> Self {
+        Spans {
+            spans: Vec::new(),
+            record: true,
+        }
+    }
+}
 
 impl Spans {
+    /// A list that keeps no spans: the tokenizer is run for the state it ends in.
+    pub(crate) fn state_only() -> Spans {
+        Spans {
+            spans: Vec::new(),
+            record: false,
+        }
+    }
+
+    /// Whether spans are kept. A tokenizer skips work that only decides a colour (a keyword
+    /// lookup) when they are not; work that moves through the line or opens a construct that
+    /// may run on is never skipped, so the state comes out the same.
+    pub(crate) fn records(&self) -> bool {
+        self.record
+    }
+
     pub(crate) fn push(&mut self, start: usize, end: usize, kind: TokenKind) {
-        if end > start {
-            self.0.push(Span { start, end, kind });
+        if self.record && end > start {
+            self.spans.push(Span { start, end, kind });
         }
     }
 }
