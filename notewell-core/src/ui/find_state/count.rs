@@ -8,6 +8,10 @@
 //! by walking from the checkpoint before it, at most a checkpoint's worth of matches, instead of
 //! from the start of the text. The count belongs to one compiled query, document and content
 //! epoch ([`CountKey`]); any other starts a new one.
+//!
+//! The checkpoints and the place the count has walked to are places the walk of the matches
+//! from the start passes, so Find next, Find previous and Replace start their walks from them
+//! ([`Count::sync_at_or_before`], `search/anchor.rs`), not from the start of the text.
 
 use std::ops::Range;
 use std::rc::Rc;
@@ -129,6 +133,20 @@ impl Count {
         self.pos = matches.pos();
     }
 
+    /// A place at or before `at` that the walk of the matches from the start passes: the start
+    /// of the last checkpoint at or before it, or the place the count has walked to when that
+    /// is at or before it; 0 when neither is.
+    pub(super) fn sync_at_or_before(&self, at: usize) -> usize {
+        if self.pos <= at {
+            return self.pos;
+        }
+        let i = self.checkpoints.partition_point(|&(start, _)| start <= at);
+        match i {
+            0 => 0,
+            _ => self.checkpoints[i - 1].0,
+        }
+    }
+
     /// The number (from 0) of `selection` among the matches, when it is one and the count has
     /// reached it; `None` otherwise.
     pub(super) fn index_of(
@@ -202,6 +220,38 @@ mod tests {
         }
         assert_eq!(count.index_of(&search, &text, 1..3), None, "not a match");
         assert_eq!(count.index_of(&search, &text, 3..3), None, "no selection");
+    }
+
+    #[test]
+    fn the_sync_places_are_places_the_walk_from_the_start_passes() {
+        // "aa" in a run of `a`s: a walk from any other place finds other ranges.
+        let text = "a".repeat(5 * STEP_MATCHES + 1);
+        let search = Search::new("aa", SearchOptions::default())
+            .expect("compiles")
+            .expect("not empty");
+        let compiled = Rc::new(Compiled::new("aa", SearchOptions::default()));
+        let mut count = Count::new(CountKey {
+            compiled,
+            doc: 0,
+            epoch: 0,
+        });
+        count.step(&search, &text);
+        assert!(!count.is_done());
+        let walked = count.pos;
+        for at in [
+            0,
+            1,
+            2 * CHECKPOINT + 1,
+            walked - 1,
+            walked,
+            walked + 3,
+            text.len(),
+        ] {
+            let sync = count.sync_at_or_before(at);
+            assert!(sync <= at, "{sync} after {at}");
+            assert_eq!(sync % 2, 0, "{sync} is a match boundary of the walk from 0");
+            assert!(at < walked || sync == walked, "{at}: the place walked to");
+        }
     }
 
     #[test]

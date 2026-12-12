@@ -25,6 +25,9 @@ const ALPHAS: &str = "alpha beta\nalpha gamma\nalpha\n";
 /// How many "alpha"s `/test/many.txt` holds, six bytes apart.
 const MANY: usize = 100_000;
 
+/// How many `a`s `/test/run.txt` holds.
+const RUN: usize = 5001;
+
 struct Harness {
     state: AppState,
     app: App,
@@ -39,6 +42,9 @@ impl Harness {
         platform.insert_file("/test/long.txt", lines);
         // More matches than the find bar counts in one frame.
         platform.insert_file("/test/many.txt", "alpha ".repeat(MANY));
+        // A run of overlapping matches of "aa", longer than the first window Find previous
+        // searches.
+        platform.insert_file("/test/run.txt", "a".repeat(RUN));
         // Not UTF-8, so it opens read-only.
         platform.insert_file("/test/bad.txt", b"alpha \xff\xfe broken alpha\n".to_vec());
         let platform: Rc<MemoryPlatform> = Rc::new(platform);
@@ -587,4 +593,51 @@ fn a_file_of_many_matches_is_counted_over_frames_and_walked() {
     h.state.replace_all();
     h.settle();
     assert!(h.text() == "beta ".repeat(MANY), "every match replaced");
+}
+
+#[test]
+fn find_previous_and_replace_in_a_run_of_overlapping_matches_use_real_matches() {
+    let mut h = Harness::new();
+    h.open("/test/run.txt");
+    h.command_key('f');
+    h.state.find_query_cell().borrow_mut().push_str("aa");
+    h.state.find_query_changed();
+    while h.status().ends_with('+') {
+        h.frame();
+    }
+    let n = RUN / 2;
+    assert_eq!(h.status(), format!("1 of {n}"));
+    h.select(RUN, RUN);
+    h.state.find_prev();
+    assert_eq!(
+        h.selection(),
+        (RUN - 3, RUN - 1),
+        "the last match of the walk"
+    );
+    assert_eq!(h.status(), format!("{n} of {n}"));
+    // From a caret inside a match, Find next selects the match after it.
+    h.select(1, 1);
+    h.state.find_next();
+    assert_eq!(h.selection(), (2, 4));
+    h.select(RUN, RUN);
+    h.state.find_prev();
+    *h.state.find_replacement_cell().borrow_mut() = "b".to_owned();
+    h.state.replace_current();
+    assert_eq!(
+        h.text(),
+        format!("{}ba", "a".repeat(RUN - 3)),
+        "the match replaced"
+    );
+
+    // A regex's match runs back past the window: a+ matches the whole run.
+    let mut h = Harness::new();
+    h.open("/test/run.txt");
+    h.command_key('f');
+    h.state.toggle_regex();
+    h.state.find_query_cell().borrow_mut().push_str("a+");
+    h.state.find_query_changed();
+    h.select(RUN, RUN);
+    h.state.find_prev();
+    assert_eq!(h.selection(), (0, RUN));
+    assert_eq!(h.status(), "1 of 1");
 }

@@ -59,6 +59,10 @@ pub const SAMPLE_FILES: &[(&str, &str)] = &[
     ("notewell-core/src/samples.rs", include_str!("samples.rs")),
     ("notewell-core/src/fonts.rs", include_str!("fonts.rs")),
     ("notewell-core/src/search.rs", include_str!("search.rs")),
+    (
+        "notewell-core/src/search/anchor.rs",
+        include_str!("search/anchor.rs"),
+    ),
     ("notewell-core/src/recent.rs", include_str!("recent.rs")),
     (
         "notewell-core/src/disk_watch.rs",

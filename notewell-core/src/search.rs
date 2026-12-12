@@ -20,15 +20,18 @@
 //!
 //! The find bar works on a large file without a list of every match: a query compiles once to
 //! a [`Search`], which finds the match after or before a place ([`Search::find_from`],
-//! [`Search::find_before`], scanning only as far as the match) and walks the matches from a
-//! place in text order ([`Search::matches_from`], [`MatchIter`]), so they can be counted a
-//! piece at a time (`ui/find_state.rs`). [`Search::replace_all`] builds the new text in one
-//! pass over the matches, in a buffer with the editor's room for edits.
+//! [`Search::find_before`], walking from a place near it that the walk from the start passes,
+//! so the match is always one of [`find_all`]'s; `search/anchor.rs`) and walks the matches
+//! from a place in text order ([`Search::matches_from`], [`MatchIter`]), so they can be
+//! counted a piece at a time (`ui/find_state.rs`). [`Search::replace_all`] builds the new text
+//! in one pass over the matches, in a buffer with the editor's room for edits.
 
 use std::fmt;
 use std::ops::Range;
 
 use regex::Regex;
+
+mod anchor;
 
 /// How a query matches.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -86,12 +89,25 @@ pub fn find_all(
 pub struct Search {
     re: Regex,
     opts: SearchOptions,
+    /// For a plain (not regex) query, the most bytes a match can span: a literal matches one
+    /// character per character of the query, of up to 4 bytes when case is folded
+    /// (`search/anchor.rs`). `None` for a regex, whose matches have no such bound.
+    literal_max_len: Option<usize>,
 }
 
 impl Search {
     /// Compile `query`; `None` for an empty query, which matches nothing.
     pub fn new(query: &str, opts: SearchOptions) -> Result<Option<Search>, SearchError> {
-        Ok(compile(query, opts)?.map(|re| Search { re, opts }))
+        let literal_max_len = match (opts.regex, opts.match_case) {
+            (true, _) => None,
+            (false, true) => Some(query.len()),
+            (false, false) => Some(query.chars().count() * 4),
+        };
+        Ok(compile(query, opts)?.map(|re| Search {
+            re,
+            opts,
+            literal_max_len,
+        }))
     }
 
     /// The matches of `text` in order, from the search's place `from`: a match end (or 0)
@@ -102,36 +118,6 @@ impl Search {
             opts: self.opts,
             text,
             pos: from,
-        }
-    }
-
-    /// The first match starting at or after byte `from`.
-    pub fn find_from(&self, text: &str, from: usize) -> Option<Range<usize>> {
-        let mut from = from.min(text.len() + 1);
-        while from <= text.len() && !text.is_char_boundary(from) {
-            from += 1;
-        }
-        self.matches_from(text, from).next()
-    }
-
-    /// The last match starting before byte `before`, found by searching windows of the text
-    /// before it, each twice as long as the last, so a match close before costs little.
-    pub fn find_before(&self, text: &str, before: usize) -> Option<Range<usize>> {
-        let before = before.min(text.len());
-        let mut window = 4096;
-        loop {
-            let mut start = before.saturating_sub(window);
-            while !text.is_char_boundary(start) {
-                start -= 1;
-            }
-            let last = self
-                .matches_from(text, start)
-                .take_while(|m| m.start < before)
-                .last();
-            if last.is_some() || start == 0 {
-                return last;
-            }
-            window *= 2;
         }
     }
 }

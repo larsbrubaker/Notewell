@@ -15,6 +15,11 @@
 //! shows the matches counted so far with a `+` ("? of 3120+"). The count starts over when the
 //! query, the options, the active document or its content epoch changes.
 //!
+//! Find next and Find previous start their walks of the matches from a place the count's walk
+//! has passed (`Count::sync_at_or_before`), so what they select is always one of the matches
+//! the count numbers, never a range a walk from the caret would find inside a run of
+//! overlapping matches (`search/anchor.rs`).
+//!
 //! Selecting a match sets the buffer's anchor to its start and its caret to its end; the
 //! `TextArea` showing the buffer scrolls an externally moved caret into view at its next
 //! layout. A replacement writes the buffer and bumps its epoch, so the document turns dirty and
@@ -126,11 +131,6 @@ impl AppState {
         let compiled = Rc::new(Compiled::new(&query, options));
         *cells.compiled.borrow_mut() = Some(Rc::clone(&compiled));
         compiled
-    }
-
-    /// The compiled query, when it is one that can match (not empty, not an invalid regex).
-    fn search(&self) -> Option<Search> {
-        self.compiled().search().cloned()
     }
 
     /// What the bar says about the matches: "" for an empty query, "No results", "2 of 5"
@@ -256,9 +256,9 @@ impl AppState {
     /// Enter / F3: select the next match after the selection, wrapping.
     pub fn find_next(&self) {
         let from = self.selection_bounds().map_or(0, |(_, hi)| hi);
-        self.select_with(|search, text| {
+        self.select_with(|search, text, anchor| {
             search
-                .find_from(text, from)
+                .find_from_anchored(text, from, anchor)
                 .or_else(|| search.find_from(text, 0))
         });
     }
@@ -279,29 +279,36 @@ impl AppState {
     /// Shift+Enter / Shift+F3: select the match before the selection, wrapping.
     pub fn find_prev(&self) {
         let from = self.selection_bounds().map_or(0, |(lo, _)| lo);
-        self.select_with(|search, text| {
+        self.select_with(|search, text, anchor| {
             search
-                .find_before(text, from)
-                .or_else(|| search.find_before(text, text.len()))
+                .find_before_anchored(text, from, anchor)
+                .or_else(|| search.find_before_anchored(text, text.len(), anchor))
         });
     }
 
     fn select_from_selection_start(&self) {
         let from = self.selection_bounds().map_or(0, |(lo, _)| lo);
-        self.select_with(|search, text| {
+        self.select_with(|search, text, anchor| {
             search
-                .find_from(text, from)
+                .find_from_anchored(text, from, anchor)
                 .or_else(|| search.find_from(text, 0))
         });
     }
 
-    /// Select the match `pick` finds in the active buffer's text.
-    fn select_with(&self, pick: impl FnOnce(&Search, &str) -> Option<Range<usize>>) {
+    /// Select the match `pick` finds in the active buffer's text, given the count's sync
+    /// places (see [`with_text_and_anchor`](Self::with_text_and_anchor)).
+    fn select_with(
+        &self,
+        pick: impl FnOnce(&Search, &str, &dyn Fn(usize) -> usize) -> Option<Range<usize>>,
+    ) {
         self.show_source_of_rendered_markdown();
-        let (Some(search), Some(active)) = (self.search(), self.active()) else {
+        let compiled = self.compiled();
+        let (Some(search), Some(active)) = (compiled.search(), self.active()) else {
             return changed();
         };
-        let range = pick(&search, &active.edit.borrow().text);
+        let range = self.with_text_and_anchor(&compiled, &active, |text, anchor| {
+            pick(search, text, anchor)
+        });
         if let Some(range) = range {
             let mut st = active.edit.borrow_mut();
             st.anchor = range.start;
@@ -450,6 +457,27 @@ impl AppState {
     }
 
     // ---- helpers ------------------------------------------------------------------------
+
+    /// Run `f` on the active buffer's text with an anchor for `search/anchor.rs`: the count's
+    /// sync places when the count is of `compiled` in this text (`Count::sync_at_or_before`),
+    /// otherwise 0, the start of the text.
+    fn with_text_and_anchor<R>(
+        &self,
+        compiled: &Rc<Compiled>,
+        active: &Active,
+        f: impl FnOnce(&str, &dyn Fn(usize) -> usize) -> R,
+    ) -> R {
+        let st = active.edit.borrow();
+        let key = CountKey {
+            compiled: Rc::clone(compiled),
+            doc: active.id,
+            epoch: st.epoch,
+        };
+        let count = self.find_cells().count.borrow();
+        let count = count.as_ref().filter(|c| c.is_for(&key));
+        let anchor = |at: usize| count.map_or(0, |c| c.sync_at_or_before(at));
+        f(&st.text, &anchor)
+    }
 
     fn active(&self) -> Option<Active> {
         let ws = self.workspace().borrow();
