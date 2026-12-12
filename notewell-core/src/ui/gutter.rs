@@ -2,10 +2,10 @@
 //!
 //! Adapted from agg-gui's Code Editor demo (`demo-ui/src/windows/code_editor_demo.rs`,
 //! `LineGutter` and `visible_gutter_lines`, by the agg-gui authors, MIT). The `TextArea`
-//! publishes its scroll offset and its source-line-to-visual-row map through a shared
+//! publishes its scroll offset and its source-line-to-visual-row queries through a shared
 //! `TextAreaScrollInfo` (`TextArea::with_scroll_watch`); the gutter reads it every paint and
-//! numbers each source line at its first wrapped row (continuation rows get no number), drawing
-//! only the band in view. The current line's number is drawn in the full text colour.
+//! numbers each source line at its first wrapped row (`first_row_of_line`; continuation rows get
+//! no number), drawing only the band in view. The current line's number is drawn in the full text colour.
 //!
 //! The line count (for the gutter's width) and the caret's line come from the buffer's
 //! `TextAreaHistory` (`line_count`, `caret_line_col`), which reads them from the editor's line
@@ -78,7 +78,8 @@ impl LineGutter {
             self.bounds.height,
             self.padding,
             line_h,
-            &info.source_line_rows,
+            info.line_count(),
+            |line| info.first_row_of_line(line),
         );
         (first + 1..last + 1).collect()
     }
@@ -90,23 +91,38 @@ impl LineGutter {
 }
 
 /// Half-open `[start, end)` range of source lines whose first wrapped visual row falls inside
-/// the gutter's `[0, viewport_h]` band at scroll offset `scroll_y`. `rows[i]` is source line
-/// `i`'s first visual row ([`TextAreaScrollInfo::source_line_rows`]); the rows are sorted, so
-/// the matching lines are a contiguous run found by `partition_point`.
+/// the gutter's `[0, viewport_h]` band at scroll offset `scroll_y`. `first_row(i)` is source
+/// line `i`'s first visual row ([`TextAreaScrollInfo::first_row_of_line`]) for `i` below
+/// `lines`; first rows grow with the line, so the matching lines are a contiguous run found by
+/// binary search, a few queries of the editor's line index whatever the file's size.
 pub fn visible_gutter_lines(
     scroll_y: f64,
     viewport_h: f64,
     padding: f64,
     line_h: f64,
-    rows: &[usize],
+    lines: usize,
+    first_row: impl Fn(usize) -> usize,
 ) -> (usize, usize) {
-    if rows.is_empty() || line_h <= 0.0 {
+    if lines == 0 || line_h <= 0.0 {
         return (0, 0);
     }
     let lo = ((scroll_y - padding) / line_h).floor();
     let hi = ((scroll_y + viewport_h - padding) / line_h).ceil();
-    let start = rows.partition_point(|&r| (r as f64) < lo);
-    let end = rows.partition_point(|&r| (r as f64) <= hi);
+    // The first line whose first row fails `keep` (which holds for a prefix).
+    let partition = |keep: &dyn Fn(f64) -> bool| {
+        let (mut a, mut b) = (0, lines);
+        while a < b {
+            let mid = a + (b - a) / 2;
+            if keep(first_row(mid) as f64) {
+                a = mid + 1;
+            } else {
+                b = mid;
+            }
+        }
+        a
+    };
+    let start = partition(&|r| r < lo);
+    let end = partition(&|r| r <= hi);
     (start, end)
 }
 
@@ -133,9 +149,16 @@ impl Widget for LineGutter {
         let m = ctx.measure_text("Ag").unwrap_or_default();
         let caret_line = self.caret_line();
         let info = self.scroll_watch.borrow();
-        let rows = &info.source_line_rows;
-        let (first, last) = visible_gutter_lines(info.offset_px, h, self.padding, line_h, rows);
-        for (i, &row) in rows.iter().enumerate().take(last).skip(first) {
+        let (first, last) = visible_gutter_lines(
+            info.offset_px,
+            h,
+            self.padding,
+            line_h,
+            info.line_count(),
+            |line| info.first_row_of_line(line),
+        );
+        for i in first..last {
+            let row = info.first_row_of_line(i);
             let num = (i + 1).to_string();
             let num_w = measure(&self.font, self.font_size, &num);
             let x = (w - 10.0 - num_w).max(0.0);
@@ -165,11 +188,13 @@ mod tests {
         let line_h = 14.0 * LINE_SPACING;
         let rows: Vec<usize> = (0..200).collect();
         let viewport = 30.0 * line_h;
-        let (start, end) = visible_gutter_lines(0.0, viewport, 8.0, line_h, &rows);
+        let (start, end) =
+            visible_gutter_lines(0.0, viewport, 8.0, line_h, rows.len(), |i| rows[i]);
         assert_eq!(start, 0);
         assert!((29..=33).contains(&end), "end {end}");
         let bottom = 200.0 * line_h - viewport;
-        let (start, end) = visible_gutter_lines(bottom, viewport, 8.0, line_h, &rows);
+        let (start, end) =
+            visible_gutter_lines(bottom, viewport, 8.0, line_h, rows.len(), |i| rows[i]);
         assert_eq!(end, 200);
         assert!(start > 0);
     }
@@ -181,7 +206,7 @@ mod tests {
         let rows: Vec<usize> = (0..120).map(|i| if i <= 100 { i } else { i + 2 }).collect();
         let viewport = 20.0 * line_h;
         let bottom = 122.0 * line_h - viewport;
-        let (_, end) = visible_gutter_lines(bottom, viewport, 8.0, line_h, &rows);
+        let (_, end) = visible_gutter_lines(bottom, viewport, 8.0, line_h, rows.len(), |i| rows[i]);
         assert_eq!(end, 120);
     }
 }
