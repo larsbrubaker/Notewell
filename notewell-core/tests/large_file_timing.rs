@@ -12,8 +12,12 @@
 //!   open (read, decode, document) to the first frame, keystroke and frame at the top, the
 //!   middle and the end (split into the key event, the document's dirty check, the status
 //!   bar's line and column, layout and paint), PageDown from the top, Ctrl+End, a page of
-//!   scrolling up, select all and copy, Find (first match) and Replace All, save, and the
-//!   process's working set after opening and after 50 keystrokes. The cases are `kind:megabytes` in
+//!   scrolling up, select all and copy, Find (first match), the query typed into the find bar
+//!   a key at a time (find as you type, each key with its frame), Find Next, Replace All, a
+//!   save after one keystroke right after opening and a save after Replace All, and the
+//!   process's working set and peak after opening, after that first save and after 50
+//!   keystrokes (the peak after opening is the open's peak; the peak after the first save is
+//!   above it only when the save needs more). The cases are `kind:megabytes` in
 //!   `NOTEWELL_BENCH_CASES` (default `code:10,json:10,code:100,log:100`): `code` is Rust-like
 //!   source of about 60-byte lines, `json` a few minified lines of 2 MB each, `log` a server
 //!   log. `NOTEWELL_BENCH_WRAP=on|off` runs one wrap mode only; `NOTEWELL_BENCH_DIR` is where
@@ -138,6 +142,35 @@ impl Platform for DiskPlatform {
         // A temporary file beside the target renamed over it, as the native shell writes.
         let tmp = path.with_extension("notewell-tmp");
         std::fs::write(&tmp, bytes)?;
+        std::fs::rename(&tmp, path)
+    }
+
+    fn read_file_with_capacity(
+        &self,
+        path: &Path,
+        capacity: &dyn Fn(usize) -> usize,
+    ) -> io::Result<Vec<u8>> {
+        // Into a buffer with the editor's room, as the native shell reads.
+        let t = Instant::now();
+        let mut file = std::fs::File::open(path)?;
+        let len = file.metadata()?.len() as usize;
+        let mut bytes = Vec::with_capacity(capacity(len).max(len));
+        io::Read::read_to_end(&mut file, &mut bytes)?;
+        self.last_read.set(t.elapsed());
+        Ok(bytes)
+    }
+
+    fn write_file_with(
+        &self,
+        path: &Path,
+        write: &mut dyn FnMut(&mut dyn Write) -> io::Result<()>,
+    ) -> io::Result<()> {
+        // Streamed into the temporary file, as the native shell saves.
+        let tmp = path.with_extension("notewell-tmp");
+        let mut file = std::fs::File::create(&tmp)?;
+        write(&mut file)?;
+        file.flush()?;
+        drop(file);
         std::fs::rename(&tmp, path)
     }
 
@@ -483,6 +516,15 @@ fn report_case(dir: &Path, kind: &str, megabytes: usize, wrap: bool) {
         (st.text.len(), st.text.matches('\n').count() + 1)
     });
 
+    // A save after one keystroke, before typing and finding grow the process: its time, and
+    // the process's peak after it, which is above the peak at open only when the save needs
+    // more memory than the open did.
+    b.key(Key::Char('x'), Modifiers::default());
+    b.frame();
+    let save_one = timed(&mut b, |b| b.state.save_active());
+    let saved_one = b.doc(|d| !d.is_dirty());
+    let mem_save = memory_text();
+
     // A slow file types fewer keys, so a case still ends in minutes.
     let probe = b.type_split(1);
     let reps = if probe.total_ms() > 400.0 { 2 } else { 5 };
@@ -527,10 +569,44 @@ fn report_case(dir: &Path, kind: &str, megabytes: usize, wrap: bool) {
         *b.state.find_query_cell().borrow_mut() = query.to_owned();
         b.state.find_query_changed();
     });
-    let matches = match &*b.state.find_matches() {
-        Ok(m) => m.len(),
-        Err(_) => 0,
-    };
+    // Find as you type: the query emptied, then typed into the bar's field a character at a
+    // time, each key with its frame (the bar's status is part of the frame).
+    b.caret_to_line_of(0);
+    b.state.find_query_cell().borrow_mut().clear();
+    b.state.find_query_changed();
+    b.frame();
+    b.frame();
+    let typed: Vec<f64> = query
+        .chars()
+        .map(|c| timed(&mut b, |b| b.key(Key::Char(c), Modifiers::default())))
+        .collect();
+    assert_eq!(
+        *b.state.find_query_cell().borrow(),
+        query,
+        "the keys reach the find bar"
+    );
+    let typed_avg = typed.iter().sum::<f64>() / typed.len().max(1) as f64;
+    let typed_max = typed.iter().cloned().fold(0.0, f64::max);
+    let typed_text = typed
+        .iter()
+        .map(|t| format!("{t:.0}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    // Find Next, each with its frame.
+    let find_next = (0..reps)
+        .map(|_| timed(&mut b, |b| b.state.find_next()))
+        .sum::<f64>()
+        / reps as f64;
+    // The bar's status once its count of the matches has settled ("i of n", counted a piece
+    // per frame), and the frames and time that took.
+    let t = Instant::now();
+    let mut settle_frames = 0;
+    while b.state.find_status().0.ends_with('+') && settle_frames < 10_000 {
+        b.frame();
+        settle_frames += 1;
+    }
+    let settle = ms(t);
+    let status = b.state.find_status().0;
     let replace_all = timed(&mut b, |b| {
         *b.state.find_replacement_cell().borrow_mut() = format!("{query}2");
         b.state.replace_all();
@@ -541,11 +617,13 @@ fn report_case(dir: &Path, kind: &str, megabytes: usize, wrap: bool) {
     let saved = b.doc(|d| !d.is_dirty());
 
     // The decode on its own, after the memory readings so its copies do not count there.
-    let bytes = std::fs::read(&path).expect("reads the bench file back");
+    let bytes = DiskPlatform::default()
+        .read_file_with_capacity(&path, &agg_gui::text_buffer_capacity)
+        .expect("reads the bench file back");
     let t = Instant::now();
-    let decoded = notewell_core::encoding::decode(&bytes, LineEnding::Lf);
+    let decoded = notewell_core::encoding::load(bytes, LineEnding::Lf);
     let decode = ms(t);
-    drop((decoded, bytes));
+    drop(decoded);
     drop(b);
     let _ = std::fs::remove_file(&path);
 
@@ -554,12 +632,15 @@ fn report_case(dir: &Path, kind: &str, megabytes: usize, wrap: bool) {
          \x20 open to first frame {open_total:.0} ms [read {:.0}, decode {decode:.0} (alone), \
          open_paths total {:.0}, first layout {:.0}, first paint {:.0}], next frame {second:.1} ms, idle frame {idle:.1} ms\n\
          \x20 memory: before {mem_before}, after open {mem_open}, after 50 keys {mem_typed}\n\
+         \x20 save after one key {save_one:.1} ms (clean after: {saved_one}), memory after it {mem_save}\n\
          \x20 key top {}\n  key mid {}\n  key end {}\n\
          \x20 PageDown from the top {page_down:.1} ms, Ctrl+End {ctrl_end:.1} ms, PageUp {page:.1} ms, wheel 3 notches {wheel:.1} ms, \
          {fifty} more keys {fifty_ms:.0} ms\n\
          \x20 select all {select_all:.1} ms, copy {copy:.1} ms\n\
-         \x20 find '{query}' first match {find_first:.1} ms ({matches} matches), \
-         replace all {replace_all:.1} ms, save {save:.1} ms (clean after: {saved})",
+         \x20 find '{query}' first match {find_first:.1} ms, typed a key at a time {typed_avg:.1} ms \
+         avg, {typed_max:.1} max [{typed_text}], Find Next {find_next:.1} ms, status '{status}' \
+         (settled in {settle_frames} frames, {settle:.0} ms)\n\
+         \x20 replace all {replace_all:.1} ms, save {save:.1} ms (clean after: {saved})",
         d_ms(read),
         d_ms(open_doc),
         d_ms(first.layout),
