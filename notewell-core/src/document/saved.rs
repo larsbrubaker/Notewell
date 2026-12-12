@@ -19,6 +19,11 @@
 //! pass over the text anyway; when one leaves text of the saved length it is fingerprinted
 //! then, and a match remembers its revision as saved text too, so writing the saved text back
 //! leaves the document clean.
+//!
+//! A save passes over the whole text anyway, so it asks more exactly
+//! ([`Document::text_equals_saved`]): a revision not known to be the saved text, of the saved
+//! length, is fingerprinted and compared, so a mixed-ending file typed into and back is written
+//! back byte for byte rather than normalised.
 
 use super::Document;
 use crate::fingerprint::Fingerprint;
@@ -85,6 +90,25 @@ impl Document {
         };
         self.dirty_cache.set(Some((key, same)));
         same
+    }
+
+    /// Whether the text is the text last loaded or saved, for a save, which passes over the
+    /// text anyway: [`text_is_saved`](Self::text_is_saved), or, when that says no for a text
+    /// of the saved length (another revision of the same text, as a letter typed and deleted
+    /// again), the text's fingerprint compared with the saved one. A mixed-ending file whose
+    /// text is back to what was loaded is then written back byte for byte, not normalised.
+    pub(super) fn text_equals_saved(&self) -> bool {
+        if self.text_is_saved() {
+            return true;
+        }
+        let st = self.edit.borrow();
+        st.text.len() as u64 == self.saved.fingerprint.len
+            && Fingerprint::of(st.text.as_bytes()) == self.saved.fingerprint
+    }
+
+    /// The fingerprint of the text last loaded or saved.
+    pub(super) fn saved_text_fingerprint(&self) -> Fingerprint {
+        self.saved.fingerprint
     }
 
     /// The text now is the saved text, whose fingerprint is `text_fingerprint` (a load or a

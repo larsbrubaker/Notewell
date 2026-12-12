@@ -531,21 +531,22 @@ impl Document {
     /// The bytes a save would write now.
     pub fn bytes_to_save(&self) -> Vec<u8> {
         let mut bytes = Vec::new();
+        let unedited = !self.format_changed && self.text_equals_saved();
         // Writing into memory cannot fail.
-        let _ = self.write_bytes(&mut bytes);
+        let _ = self.write_bytes(&mut bytes, unedited);
         bytes
     }
 
-    /// Hand `out` the bytes a save writes now: the original bytes of an unedited mixed-ending
-    /// file, otherwise the text encoded (`encoding::write_encoded`), in chunks.
-    fn write_bytes(&self, out: &mut dyn io::Write) -> io::Result<Written> {
-        let unedited = !self.format_changed && self.text_is_saved();
+    /// Hand `out` the bytes a save writes now: the original bytes of a mixed-ending file whose
+    /// text and format are as saved (`unedited`), otherwise the text encoded
+    /// (`encoding::write_encoded`), in chunks.
+    fn write_bytes(&self, out: &mut dyn io::Write, unedited: bool) -> io::Result<Written> {
         match &self.original_bytes {
             Some(original) if unedited => {
                 out.write_all(original)?;
                 Ok(Written {
                     fingerprint: Fingerprint::of(original),
-                    text_fingerprint: Fingerprint::of(self.edit.borrow().text.as_bytes()),
+                    text_fingerprint: self.saved_text_fingerprint(),
                 })
             }
             _ => {
@@ -667,9 +668,12 @@ impl Document {
         if self.read_only {
             return Err(self.read_only_error());
         }
+        // Whether the text is the text saved, asked once: a fingerprint of the whole text when
+        // its revision cannot tell (`document/saved.rs`).
+        let unedited = !self.format_changed && self.text_equals_saved();
         let mut written = None;
         platform.write_file_with(path, &mut |out| {
-            written = Some(self.write_bytes(out)?);
+            written = Some(self.write_bytes(out, unedited)?);
             Ok(())
         })?;
         let written = written.ok_or_else(nothing_written)?;
@@ -679,7 +683,7 @@ impl Document {
         self.disk_stamp = platform.file_stamp(path);
         self.seen_stamp = None;
         self.disk = DiskState::InSync;
-        if self.format_changed || !self.text_is_saved() {
+        if !unedited {
             // The file now holds the encoded text: uniform endings, no original to keep.
             self.original_bytes = None;
             self.mixed_endings = false;
