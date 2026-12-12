@@ -25,8 +25,10 @@
 //! Selecting a match sets the buffer's anchor to its start and its caret to its end; the
 //! `TextArea` showing the buffer scrolls an externally moved caret into view at its next
 //! layout. A replacement writes the buffer and bumps its epoch, so the document turns dirty and
-//! the editor reflows; the editor's undo takes such a change as its new starting point and
-//! cannot undo the replacement itself.
+//! the editor reflows; the document records it as an undo step of its own
+//! (`Document::note_outside_edit`, `TextAreaHistory::record_outside_change`), so the editor's
+//! undo takes back each Replace on its own, and a Replace All (`Document::set_text`) as one
+//! step.
 //!
 //! The search runs over the source, so every action that selects or replaces (opening the
 //! bar, Find next and previous, typing a query, changing an option, Replace, Replace All, Go
