@@ -13,7 +13,12 @@
 //!   deleted), as other editors mark it;
 //! - no revision (text written from outside the editor that the history has not recorded yet,
 //!   such as the rendered Markdown view writing back, or an input method's composition): the
-//!   text is fingerprinted and compared, once per content epoch.
+//!   text is fingerprinted and compared, once per content epoch;
+//! - another revision, when the text was saved while the history had no revision for it (the
+//!   rendered view's write-back saved before the history recorded it): the history's revision
+//!   for that text comes only later, when it catches up, and may first be seen only when undo
+//!   brings it back, so until the next load or save a revision of the saved length is
+//!   fingerprinted and compared, once per revision, and a match is remembered as saved text.
 //!
 //! The document's own whole-text writes ([`Document::set_text`], restored session text) cost a
 //! pass over the text anyway; when one leaves text of the saved length it is fingerprinted
@@ -24,6 +29,8 @@
 //! ([`Document::text_equals_saved`]): a revision not known to be the saved text, of the saved
 //! length, is fingerprinted and compared, so a mixed-ending file typed into and back is written
 //! back byte for byte rather than normalised.
+
+use std::cell::RefCell;
 
 use super::Document;
 use crate::fingerprint::Fingerprint;
@@ -40,8 +47,11 @@ const MAX_REVISIONS: usize = 8;
 pub(super) struct SavedText {
     /// Its fingerprint.
     fingerprint: Fingerprint,
-    /// Revisions of the document's history whose text it is, newest last.
-    revisions: Vec<u64>,
+    /// Revisions of the document's history whose text it is, newest last. Found ones are
+    /// added by a check (`&self`), hence the cell.
+    revisions: RefCell<Vec<u64>>,
+    /// Saved while the history had no revision for the text (see the module header).
+    unrecorded: bool,
 }
 
 impl SavedText {
@@ -49,18 +59,25 @@ impl SavedText {
     pub(super) fn new(fingerprint: Fingerprint, revision: Option<u64>) -> SavedText {
         SavedText {
             fingerprint,
-            revisions: revision.into_iter().collect(),
+            revisions: RefCell::new(revision.into_iter().collect()),
+            unrecorded: revision.is_none(),
         }
     }
 
-    fn remember(&mut self, revision: u64) {
-        if self.revisions.contains(&revision) {
+    fn holds(&self, revision: u64) -> bool {
+        self.revisions.borrow().contains(&revision)
+    }
+
+    /// `revision` holds the saved text.
+    fn remember(&self, revision: u64) {
+        let mut revisions = self.revisions.borrow_mut();
+        if revisions.contains(&revision) {
             return;
         }
-        if self.revisions.len() == MAX_REVISIONS {
-            self.revisions.remove(0);
+        if revisions.len() == MAX_REVISIONS {
+            revisions.remove(0);
         }
-        self.revisions.push(revision);
+        revisions.push(revision);
     }
 }
 
@@ -83,9 +100,16 @@ impl Document {
             }
         }
         let same = match revision {
-            Some(r) if self.saved.revisions.contains(&r) => true,
+            Some(r) if self.saved.holds(r) => true,
             _ if st.text.len() as u64 != self.saved.fingerprint.len => false,
-            Some(_) => false,
+            Some(_) if !self.saved.unrecorded => false,
+            Some(r) => {
+                let same = Fingerprint::of(st.text.as_bytes()) == self.saved.fingerprint;
+                if same {
+                    self.saved.remember(r);
+                }
+                same
+            }
             None => Fingerprint::of(st.text.as_bytes()) == self.saved.fingerprint,
         };
         self.dirty_cache.set(Some((key, same)));

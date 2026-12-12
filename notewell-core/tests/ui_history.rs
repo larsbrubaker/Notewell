@@ -345,3 +345,27 @@ fn writing_the_saved_text_back_leaves_the_tab_clean() {
         "undo back to the written saved text is clean"
     );
 }
+
+#[test]
+fn undoing_back_to_text_saved_before_the_history_recorded_it_is_clean() {
+    let mut h = Harness::new(DESKTOP);
+    h.state.open_paths(&[demo_path("CLAUDE.md")]);
+    h.state.set_markdown_view(MarkdownView::Source);
+    h.settle();
+    // The rendered view writes its edit back without recording it in the history, so the
+    // save happens while the history has no revision for the text.
+    if let Some(doc) = h.state.workspace().borrow_mut().active_document_mut() {
+        doc.set_text_from_rendered_view("hello world\n".to_owned());
+    }
+    h.state.save_active();
+    h.settle();
+    assert!(!active_dirty(&h));
+    type_text(&mut h, "z");
+    assert!(active_dirty(&h));
+    h.command_key(Key::Char('z'), false);
+    assert_eq!(h.active_text(), "hello world\n");
+    assert!(
+        !active_dirty(&h),
+        "undo back to the text saved before the history recorded it is clean"
+    );
+}
