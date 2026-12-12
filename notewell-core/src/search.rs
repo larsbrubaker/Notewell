@@ -184,6 +184,7 @@ pub fn prev_match(matches: &[Range<usize>], from: usize) -> Option<usize> {
 
 /// Replace the match at `at` (which must be one of [`find_all`]'s ranges). Returns the new
 /// text and the byte range the replacement occupies in it, or `None` when `at` is not a match.
+/// The find bar's Replace edits its buffer in place instead ([`Search::replacement_at`]).
 pub fn replace_one(
     text: &str,
     at: Range<usize>,
@@ -191,13 +192,12 @@ pub fn replace_one(
     replacement: &str,
     opts: SearchOptions,
 ) -> Result<Option<(String, Range<usize>)>, SearchError> {
-    let Some(re) = compile(query, opts)? else {
+    let Some(search) = Search::new(query, opts)? else {
         return Ok(None);
     };
-    if !matches_of(&re, text, opts).contains(&at) {
+    let Some(inserted) = search.replacement_at(text, &at, replacement, &|_| 0) else {
         return Ok(None);
-    }
-    let inserted = expansion(&re, text, &at, replacement, opts);
+    };
     let mut out = String::with_capacity(text.len() + inserted.len());
     out.push_str(&text[..at.start]);
     out.push_str(&inserted);
@@ -218,6 +218,23 @@ pub fn replace_all(
 }
 
 impl Search {
+    /// What replaces the match at `at` (`$` groups expanded in regex mode), or `None` when `at`
+    /// is not one of [`find_all`]'s matches. Whether it is one is asked of the walk from a sync
+    /// place before it (`anchor` as for [`Search::find_from_anchored`]), not of a list of every
+    /// match, so a Replace in a large file costs a short walk and the replacement's bytes.
+    pub fn replacement_at(
+        &self,
+        text: &str,
+        at: &Range<usize>,
+        replacement: &str,
+        anchor: &dyn Fn(usize) -> usize,
+    ) -> Option<String> {
+        if at.is_empty() || self.find_from_anchored(text, at.start, anchor).as_ref() != Some(at) {
+            return None;
+        }
+        Some(expansion(&self.re, text, at, replacement, self.opts))
+    }
+
     /// Replace every match of `text`: the new text and how many were replaced, or `None` when
     /// there is no match (and no copy of the text is made). The text is built in one walk over
     /// the matches, in a buffer with the room the editor keeps for edits
@@ -513,6 +530,38 @@ mod tests {
             .expect("a match");
         assert_eq!(out, "v12 n3n");
         assert_eq!(range, 4..7);
+    }
+
+    #[test]
+    fn replacement_at_takes_only_a_match_of_the_walk_from_the_start() {
+        let search = Search::new("aa", CASE).expect("valid").expect("not empty");
+        let run = "aaaaa";
+        assert_eq!(
+            search.replacement_at(run, &(2..4), "b", &|_| 0),
+            Some("b".to_owned())
+        );
+        assert_eq!(
+            search.replacement_at(run, &(1..3), "b", &|_| 0),
+            None,
+            "inside a match"
+        );
+        assert_eq!(
+            search.replacement_at(run, &(4..4), "b", &|_| 0),
+            None,
+            "empty"
+        );
+        assert_eq!(
+            search.replacement_at(run, &(4..9), "b", &|_| 0),
+            None,
+            "past the end"
+        );
+        let search = Search::new("v(\\d+)", REGEX)
+            .expect("valid")
+            .expect("not empty");
+        assert_eq!(
+            search.replacement_at("v12 v3", &(4..6), "n${1}n", &|_| 0),
+            Some("n3n".to_owned())
+        );
     }
 
     #[test]

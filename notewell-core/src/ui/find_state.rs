@@ -15,10 +15,12 @@
 //! shows the matches counted so far with a `+` ("? of 3120+"). The count starts over when the
 //! query, the options, the active document or its content epoch changes.
 //!
-//! Find next and Find previous start their walks of the matches from a place the count's walk
-//! has passed (`Count::sync_at_or_before`), so what they select is always one of the matches
-//! the count numbers, never a range a walk from the caret would find inside a run of
-//! overlapping matches (`search/anchor.rs`).
+//! Find next, Find previous and Replace start their walks of the matches from a place the
+//! count's walk has passed (`Count::sync_at_or_before`), so what they select or replace is
+//! always one of the matches the count numbers, never a range a walk from the caret would find
+//! inside a run of overlapping matches (`search/anchor.rs`). Replace checks the selection that
+//! way, writes the replacement over it in the buffer, and records that as one undo step,
+//! without building the text again.
 //!
 //! Selecting a match sets the buffer's anchor to its start and its caret to its end; the
 //! `TextArea` showing the buffer scrolls an externally moved caret into view at its next
@@ -42,7 +44,7 @@ use agg_gui::TextEditState;
 use super::editor::EDITOR_FOCUS_ID;
 use super::state::{changed, doc_id, AppState, DocId};
 use crate::document::MarkdownView;
-use crate::search::{self, Search, SearchOptions};
+use crate::search::{Search, SearchOptions};
 use count::{Compiled, Count, CountKey};
 
 mod count;
@@ -325,32 +327,31 @@ impl AppState {
             return;
         };
         self.show_source_of_rendered_markdown();
-        let cells = self.find_cells();
-        let (query, replacement, options) = (
-            cells.query.borrow().clone(),
-            cells.replacement.borrow().clone(),
-            cells.options.get(),
-        );
         if let Some(sel) = self.selection() {
-            let result = {
-                let st = active.edit.borrow();
-                search::replace_one(&st.text, sel, &query, &replacement, options)
-            };
-            match result {
-                Ok(Some((text, inserted))) => {
-                    {
-                        let mut st = active.edit.borrow_mut();
-                        st.text = text;
-                        st.anchor = inserted.end;
-                        st.cursor = inserted.end;
-                        st.note_text_change();
-                    }
-                    if let Some(doc) = self.workspace().borrow_mut().active_document_mut() {
-                        doc.note_outside_edit();
-                    }
-                }
-                Ok(None) => {}
+            let compiled = self.compiled();
+            let search = match compiled.result() {
+                Ok(search) => search,
                 Err(err) => return self.set_message(err.to_string()),
+            };
+            let replacement = self.find_cells().replacement.borrow().clone();
+            let inserted = search.and_then(|search| {
+                self.with_text_and_anchor(&compiled, &active, |text, anchor| {
+                    search.replacement_at(text, &sel, &replacement, anchor)
+                })
+            });
+            if let Some(inserted) = inserted {
+                // The match is written over in place, so the buffer is not built again.
+                {
+                    let mut st = active.edit.borrow_mut();
+                    let end = sel.start + inserted.len();
+                    st.text.replace_range(sel, &inserted);
+                    st.anchor = end;
+                    st.cursor = end;
+                    st.note_text_change();
+                }
+                if let Some(doc) = self.workspace().borrow_mut().active_document_mut() {
+                    doc.note_outside_edit();
+                }
             }
         }
         self.find_next();
