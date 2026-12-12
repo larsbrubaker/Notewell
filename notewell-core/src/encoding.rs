@@ -13,8 +13,20 @@
 //! - A file with mixed endings (two or more of CRLF, LF and lone CR) cannot round-trip through
 //!   one ending, so [`Decoded::mixed_endings`] is set and `document.rs` keeps the original bytes and writes them
 //!   back unchanged while the text is unedited.
+//!
+//! [`decode`] and [`encode`] work on whole copies, the plain statement of the format. Opening and
+//! saving a document go through their streaming halves instead, which give the same results
+//! without the copies: [`load`] makes the text in the buffer the file was read into
+//! (`encoding/load.rs`), and [`write_encoded`] hands a writer the encoded text in chunks
+//! (`encoding/stream.rs`); both fingerprint the file's bytes and the text as they go.
 
 use serde::{Deserialize, Serialize};
+
+mod load;
+mod stream;
+
+pub use load::{load, Loaded};
+pub use stream::{write_encoded, Written, CHUNK};
 
 /// The reason shown for a file whose bytes are not valid in their detected encoding.
 pub const INVALID_UTF8_REASON: &str = "Not valid UTF-8; opened read-only";
@@ -142,7 +154,7 @@ pub fn decode(bytes: &[u8], default_ending: LineEnding) -> Decoded {
             ),
         },
         TextEncoding::Utf16Le | TextEncoding::Utf16Be => {
-            decode_utf16(body, encoding == TextEncoding::Utf16Le)
+            decode_utf16(body, encoding == TextEncoding::Utf16Le, body.len() / 2)
         }
     };
     let stats = count_endings(&raw);
@@ -203,7 +215,7 @@ pub fn encode(text: &str, encoding: TextEncoding, line_ending: LineEnding) -> Ve
 /// Split off a byte-order mark: the encoding it names and the bytes after it.
 /// Known limitation: UTF-16 without a BOM is not detected (it decodes as UTF-8, usually
 /// invalid, so it opens read-only).
-fn detect_bom(bytes: &[u8]) -> (TextEncoding, &[u8]) {
+pub(super) fn detect_bom(bytes: &[u8]) -> (TextEncoding, &[u8]) {
     if let Some(rest) = bytes.strip_prefix(UTF8_BOM) {
         (TextEncoding::Utf8Bom, rest)
     } else if let Some(rest) = bytes.strip_prefix(UTF16LE_BOM) {
@@ -215,9 +227,13 @@ fn detect_bom(bytes: &[u8]) -> (TextEncoding, &[u8]) {
     }
 }
 
-/// Decode UTF-16 code units; an odd trailing byte or an unpaired surrogate gives a lossy text
-/// and the read-only reason.
-fn decode_utf16(body: &[u8], little_endian: bool) -> (String, Option<&'static str>) {
+/// Decode UTF-16 code units into a string of `capacity` bytes (more if it needs them); an odd
+/// trailing byte or an unpaired surrogate gives a lossy text and the read-only reason.
+fn decode_utf16(
+    body: &[u8],
+    little_endian: bool,
+    capacity: usize,
+) -> (String, Option<&'static str>) {
     let units = body.as_chunks::<2>().0.iter().map(|pair| {
         if little_endian {
             u16::from_le_bytes([pair[0], pair[1]])
@@ -225,7 +241,7 @@ fn decode_utf16(body: &[u8], little_endian: bool) -> (String, Option<&'static st
             u16::from_be_bytes([pair[0], pair[1]])
         }
     });
-    let mut text = String::with_capacity(body.len() / 2);
+    let mut text = String::with_capacity(capacity);
     let mut valid = body.len().is_multiple_of(2);
     for decoded in char::decode_utf16(units) {
         match decoded {

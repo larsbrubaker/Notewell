@@ -6,6 +6,11 @@
 //! documented function (unlike `std`'s `DefaultHasher`, whose output may change between Rust
 //! releases), and it needs no dependency. It is not a cryptographic hash; it only has to notice
 //! that a file was edited elsewhere.
+//!
+//! The document also fingerprints its text, to tell whether text written over it from outside
+//! the editor is the text last saved (`document.rs`). Opening and saving go over every byte
+//! once, so they fingerprint as they go: [`FingerprintBuilder`] takes the bytes in pieces and
+//! gives what [`Fingerprint::of`] gives for them all at once.
 
 use serde::{Deserialize, Serialize};
 
@@ -24,14 +29,60 @@ pub struct Fingerprint {
 impl Fingerprint {
     /// The fingerprint of `bytes`.
     pub fn of(bytes: &[u8]) -> Fingerprint {
-        let hash = bytes.iter().fold(FNV_OFFSET_BASIS, |h, &b| {
-            (h ^ u64::from(b)).wrapping_mul(FNV_PRIME)
-        });
-        Fingerprint {
-            len: bytes.len() as u64,
-            hash,
+        let mut builder = FingerprintBuilder::new();
+        builder.write(bytes);
+        builder.finish()
+    }
+}
+
+/// A [`Fingerprint`] of bytes given in pieces, in order (see the module header).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FingerprintBuilder {
+    len: u64,
+    hash: u64,
+}
+
+impl Default for FingerprintBuilder {
+    fn default() -> FingerprintBuilder {
+        FingerprintBuilder::new()
+    }
+}
+
+impl FingerprintBuilder {
+    /// The fingerprint of no bytes so far.
+    pub fn new() -> FingerprintBuilder {
+        FingerprintBuilder {
+            len: 0,
+            hash: FNV_OFFSET_BASIS,
         }
     }
+
+    /// Take `bytes` in, after every byte taken so far.
+    pub fn write(&mut self, bytes: &[u8]) {
+        self.hash = bytes.iter().fold(self.hash, |h, &b| fnv_step(h, b));
+        self.len += bytes.len() as u64;
+    }
+
+    /// Take one byte in: for a loop that looks at every byte anyway, so the hash costs no
+    /// second pass.
+    #[inline]
+    pub fn push(&mut self, byte: u8) {
+        self.hash = fnv_step(self.hash, byte);
+        self.len += 1;
+    }
+
+    /// The fingerprint of every byte taken.
+    pub fn finish(&self) -> Fingerprint {
+        Fingerprint {
+            len: self.len,
+            hash: self.hash,
+        }
+    }
+}
+
+#[inline]
+fn fnv_step(hash: u64, byte: u8) -> u64 {
+    (hash ^ u64::from(byte)).wrapping_mul(FNV_PRIME)
 }
 
 #[cfg(test)]
@@ -45,6 +96,20 @@ mod tests {
         assert_eq!(Fingerprint::of(b"a").hash, 0xaf63_dc4c_8601_ec8c);
         assert_eq!(Fingerprint::of(b"foobar").hash, 0x8594_4171_f739_67e8);
         assert_eq!(Fingerprint::of(b"foobar").len, 6);
+    }
+
+    #[test]
+    fn pieces_fingerprint_as_the_whole() {
+        let whole = b"one\r\ntwo\nthree";
+        for split in 0..=whole.len() {
+            let mut b = FingerprintBuilder::new();
+            b.write(&whole[..split]);
+            for &byte in &whole[split..] {
+                b.push(byte);
+            }
+            assert_eq!(b.finish(), Fingerprint::of(whole), "split at {split}");
+        }
+        assert_eq!(FingerprintBuilder::new().finish(), Fingerprint::of(b""));
     }
 
     #[test]
