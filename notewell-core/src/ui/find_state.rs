@@ -4,9 +4,16 @@
 //! document's shared edit buffer.
 //!
 //! The state is one [`FindCells`] per app, so the query, the replacement, the options and
-//! whether the bar is open survive switching tabs. The matches are cached by what they depend
-//! on (the query, the options, the active document and its content epoch) and recomputed on
-//! the next read after any of them changes.
+//! whether the bar is open survive switching tabs.
+//!
+//! No action keeps a list of the matches or copies the text, so a 100 MB file stays quick to
+//! search: the query compiles once per query and options (`search::Search`); typing it, Find
+//! next and Find previous select the match nearest the selection, scanning only as far as that
+//! match; Replace All builds the new text in one pass. The bar's "2 of 5" comes from a count
+//! (`find_state/count.rs`) that walks the matches a piece at a time, a piece per read of the status
+//! (each frame the bar paints), asking for another frame until it is done; meanwhile the bar
+//! shows the matches counted so far with a `+` ("? of 3120+"). The count starts over when the
+//! query, the options, the active document or its content epoch changes.
 //!
 //! Selecting a match sets the buffer's anchor to its start and its caret to its end; the
 //! `TextArea` showing the buffer scrolls an externally moved caret into view at its next
@@ -30,7 +37,10 @@ use agg_gui::TextEditState;
 use super::editor::EDITOR_FOCUS_ID;
 use super::state::{changed, doc_id, AppState, DocId};
 use crate::document::MarkdownView;
-use crate::search::{self, SearchError, SearchOptions};
+use crate::search::{self, Search, SearchOptions};
+use count::{Compiled, Count, CountKey};
+
+mod count;
 
 /// The focus id of the find bar's query field.
 pub const FIND_FOCUS_ID: agg_gui::focus::FocusId = 0x4e57_0002;
@@ -38,18 +48,6 @@ pub const FIND_FOCUS_ID: agg_gui::focus::FocusId = 0x4e57_0002;
 pub const REPLACE_FOCUS_ID: agg_gui::focus::FocusId = 0x4e57_0003;
 /// The focus id of the Go to line field.
 pub const GOTO_FOCUS_ID: agg_gui::focus::FocusId = 0x4e57_0004;
-
-/// The matches of one search, shared with the readers.
-pub type Matches = Rc<Result<Vec<Range<usize>>, SearchError>>;
-
-/// What a cached search depended on.
-#[derive(PartialEq)]
-struct SearchKey {
-    query: String,
-    options: SearchOptions,
-    doc: DocId,
-    epoch: u64,
-}
 
 /// The find bar's and the Go to line sheet's state (see the module header).
 #[derive(Default)]
@@ -61,7 +59,10 @@ pub struct FindCells {
     query: Rc<RefCell<String>>,
     replacement: Rc<RefCell<String>>,
     options: Cell<SearchOptions>,
-    cache: RefCell<Option<(SearchKey, Matches)>>,
+    /// The query compiled, for the query and options it was compiled from.
+    compiled: RefCell<Option<Rc<Compiled>>>,
+    /// The matches counted so far (see the module header).
+    count: RefCell<Option<Count>>,
     goto_visible: Rc<Cell<bool>>,
     goto_generation: Cell<u64>,
     goto_input: Rc<RefCell<String>>,
@@ -112,50 +113,71 @@ impl AppState {
         self.active().is_some_and(|a| a.read_only)
     }
 
-    /// The matches of the query in the active document (none without one).
-    pub fn find_matches(&self) -> Matches {
+    /// The query compiled with the options (kept until either changes).
+    fn compiled(&self) -> Rc<Compiled> {
         let cells = self.find_cells();
-        let Some(active) = self.active() else {
-            return Rc::new(Ok(Vec::new()));
-        };
-        let st = active.edit.borrow();
-        let key = SearchKey {
-            query: cells.query.borrow().clone(),
-            options: cells.options.get(),
-            doc: active.id,
-            epoch: st.epoch,
-        };
-        if let Some((cached, matches)) = &*cells.cache.borrow() {
-            if *cached == key {
-                return Rc::clone(matches);
+        let query = cells.query.borrow();
+        let options = cells.options.get();
+        if let Some(compiled) = &*cells.compiled.borrow() {
+            if compiled.is_for(&query, options) {
+                return Rc::clone(compiled);
             }
         }
-        let matches = Rc::new(search::find_all(&st.text, &key.query, key.options));
-        *cells.cache.borrow_mut() = Some((key, Rc::clone(&matches)));
-        matches
+        let compiled = Rc::new(Compiled::new(&query, options));
+        *cells.compiled.borrow_mut() = Some(Rc::clone(&compiled));
+        compiled
+    }
+
+    /// The compiled query, when it is one that can match (not empty, not an invalid regex).
+    fn search(&self) -> Option<Search> {
+        self.compiled().search().cloned()
     }
 
     /// What the bar says about the matches: "" for an empty query, "No results", "2 of 5"
-    /// (the selection is the second match), "? of 5" (it is none of them), or the error.
-    /// The flag is true for an error.
+    /// (the selection is the second match), "? of 5" (it is none of them), or the error; while
+    /// the matches are still being counted, the count so far with a `+` ("2 of 3120+", "? of
+    /// 3120+" until the count reaches the selection). The flag is true for an error.
+    ///
+    /// Each read counts the next piece of the matches and, while some are left, asks for
+    /// another frame (see the module header).
     pub fn find_status(&self) -> (String, bool) {
-        if self.find_cells().query.borrow().is_empty() {
-            return (String::new(), false);
-        }
-        let matches = self.find_matches();
-        let matches = match &*matches {
-            Ok(m) => m,
+        let compiled = self.compiled();
+        let search = match compiled.result() {
+            Ok(Some(search)) => search,
+            Ok(None) => return (String::new(), false),
             Err(err) => return (err.to_string(), true),
         };
-        if matches.is_empty() {
+        let Some(active) = self.active() else {
+            return (String::new(), false);
+        };
+        let st = active.edit.borrow();
+        let key = CountKey {
+            compiled: Rc::clone(&compiled),
+            doc: active.id,
+            epoch: st.epoch,
+        };
+        let cells = self.find_cells();
+        let mut count = cells.count.borrow_mut();
+        let count = match &mut *count {
+            Some(count) if count.is_for(&key) => count,
+            slot => slot.insert(Count::new(key)),
+        };
+        if !count.is_done() {
+            count.step(search, &st.text);
+            if !count.is_done() {
+                changed();
+            }
+        }
+        let (counted, done) = (count.counted(), count.is_done());
+        if done && counted == 0 {
             return ("No results".to_owned(), false);
         }
-        let current = self
-            .selection()
-            .and_then(|sel| matches.iter().position(|m| *m == sel));
-        let text = match current {
-            Some(i) => format!("{} of {}", i + 1, matches.len()),
-            None => format!("? of {}", matches.len()),
+        let selection = st.cursor.min(st.anchor)..st.cursor.max(st.anchor);
+        let index = count.index_of(search, &st.text, selection);
+        let more = if done { "" } else { "+" };
+        let text = match index {
+            Some(i) => format!("{} of {counted}{more}", i + 1),
+            None => format!("? of {counted}{more}"),
         };
         (text, false)
     }
@@ -234,7 +256,11 @@ impl AppState {
     /// Enter / F3: select the next match after the selection, wrapping.
     pub fn find_next(&self) {
         let from = self.selection_bounds().map_or(0, |(_, hi)| hi);
-        self.select_with(|m| search::next_match(m, from));
+        self.select_with(|search, text| {
+            search
+                .find_from(text, from)
+                .or_else(|| search.find_from(text, 0))
+        });
     }
 
     /// F3 (`back` false) / Shift+F3 (true) outside the find bar's fields, bar open or not:
@@ -253,25 +279,30 @@ impl AppState {
     /// Shift+Enter / Shift+F3: select the match before the selection, wrapping.
     pub fn find_prev(&self) {
         let from = self.selection_bounds().map_or(0, |(lo, _)| lo);
-        self.select_with(|m| search::prev_match(m, from));
+        self.select_with(|search, text| {
+            search
+                .find_before(text, from)
+                .or_else(|| search.find_before(text, text.len()))
+        });
     }
 
     fn select_from_selection_start(&self) {
         let from = self.selection_bounds().map_or(0, |(lo, _)| lo);
-        self.select_with(|m| search::next_match(m, from));
+        self.select_with(|search, text| {
+            search
+                .find_from(text, from)
+                .or_else(|| search.find_from(text, 0))
+        });
     }
 
-    /// Select the match `pick` chooses among the current matches.
-    fn select_with(&self, pick: impl FnOnce(&[Range<usize>]) -> Option<usize>) {
+    /// Select the match `pick` finds in the active buffer's text.
+    fn select_with(&self, pick: impl FnOnce(&Search, &str) -> Option<Range<usize>>) {
         self.show_source_of_rendered_markdown();
-        let matches = self.find_matches();
-        let Ok(matches) = &*matches else {
+        let (Some(search), Some(active)) = (self.search(), self.active()) else {
             return changed();
         };
-        let Some(range) = pick(matches).and_then(|i| matches.get(i)) else {
-            return changed();
-        };
-        if let Some(active) = self.active() {
+        let range = pick(&search, &active.edit.borrow().text);
+        if let Some(range) = range {
             let mut st = active.edit.borrow_mut();
             st.anchor = range.start;
             st.cursor = range.end;
@@ -324,19 +355,21 @@ impl AppState {
             return;
         };
         self.show_source_of_rendered_markdown();
-        let cells = self.find_cells();
-        let (query, replacement, options) = (
-            cells.query.borrow().clone(),
-            cells.replacement.borrow().clone(),
-            cells.options.get(),
-        );
-        let (text, caret) = {
-            let st = active.edit.borrow();
-            (st.text.clone(), st.cursor)
+        let compiled = self.compiled();
+        let search = match compiled.result() {
+            Ok(Some(search)) => search,
+            Ok(None) => return self.set_message("No results to replace"),
+            Err(err) => return self.set_message(err.to_string()),
         };
-        match search::replace_all(&text, &query, &replacement, options) {
-            Ok((_, 0)) => self.set_message("No results to replace"),
-            Ok((new_text, count)) => {
+        let replacement = self.find_cells().replacement.borrow().clone();
+        // The new text is built from the buffer in place, without a copy of it.
+        let (replaced, caret) = {
+            let st = active.edit.borrow();
+            (search.replace_all(&st.text, &replacement), st.cursor)
+        };
+        match replaced {
+            None => self.set_message("No results to replace"),
+            Some((new_text, count)) => {
                 {
                     let mut ws = self.workspace().borrow_mut();
                     if let Some(doc) = ws.active_document_mut() {
@@ -347,7 +380,6 @@ impl AppState {
                 let s = if count == 1 { "" } else { "s" };
                 self.set_message(format!("Replaced {count} occurrence{s}"));
             }
-            Err(err) => self.set_message(err.to_string()),
         }
     }
 

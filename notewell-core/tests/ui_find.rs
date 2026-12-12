@@ -1,6 +1,8 @@
 //! Headless UI tests of Find / Replace and Go to line: the real widget tree (`build_app`) at
 //! 1280×800 over the sample folder plus a few small files with known matches, driven with
-//! keys and clicks through the same `App` entry points the shells use.
+//! keys and clicks through the same `App` entry points the shells use. A file with more matches
+//! than the bar counts in a frame shows the count growing ("+") until it settles, and Find
+//! next and previous walk it without a list of the matches.
 //!
 //! `NOTEWELL_SNAPSHOT_DIR=dir cargo test --test ui_find` also writes `find-1280x800.png`.
 
@@ -20,6 +22,9 @@ const SIZE: Size = Size::new(1280.0, 800.0);
 /// Three "alpha"s at bytes 0, 11 and 23.
 const ALPHAS: &str = "alpha beta\nalpha gamma\nalpha\n";
 
+/// How many "alpha"s `/test/many.txt` holds, six bytes apart.
+const MANY: usize = 100_000;
+
 struct Harness {
     state: AppState,
     app: App,
@@ -32,6 +37,8 @@ impl Harness {
         platform.insert_file("/test/alphas.txt", ALPHAS);
         let lines: String = (1..=300).map(|i| format!("line {i}\n")).collect();
         platform.insert_file("/test/long.txt", lines);
+        // More matches than the find bar counts in one frame.
+        platform.insert_file("/test/many.txt", "alpha ".repeat(MANY));
         // Not UTF-8, so it opens read-only.
         platform.insert_file("/test/bad.txt", b"alpha \xff\xfe broken alpha\n".to_vec());
         let platform: Rc<MemoryPlatform> = Rc::new(platform);
@@ -543,4 +550,41 @@ fn f3_and_shift_f3_with_the_bar_open_step_from_the_editor_too() {
     assert_eq!(h.selection(), (23, 28), "wraps back to the last");
     assert_eq!(h.query(), "alpha", "F3 typed nothing into the query");
     assert_eq!(h.text(), ALPHAS, "nor into the document");
+}
+
+#[test]
+fn a_file_of_many_matches_is_counted_over_frames_and_walked() {
+    let mut h = Harness::new();
+    h.open("/test/many.txt");
+    h.command_key('f');
+    h.state.find_query_cell().borrow_mut().push_str("alpha");
+    h.state.find_query_changed();
+    let first = h.status();
+    assert!(first.ends_with('+'), "counted over frames: {first}");
+    let mut frames = 0;
+    while h.status().ends_with('+') {
+        h.frame();
+        frames += 1;
+        assert!(frames < 100, "the count settles");
+    }
+    assert_eq!(h.status(), format!("1 of {MANY}"));
+    h.press(Key::Enter);
+    assert_eq!(h.status(), format!("2 of {MANY}"));
+    h.shift(Key::Enter);
+    h.shift(Key::Enter);
+    assert_eq!(
+        h.status(),
+        format!("{MANY} of {MANY}"),
+        "previous wraps to the last"
+    );
+    h.press(Key::Enter);
+    assert_eq!(
+        h.status(),
+        format!("1 of {MANY}"),
+        "next wraps to the first"
+    );
+    *h.state.find_replacement_cell().borrow_mut() = "beta".to_owned();
+    h.state.replace_all();
+    h.settle();
+    assert!(h.text() == "beta ".repeat(MANY), "every match replaced");
 }

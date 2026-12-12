@@ -17,6 +17,13 @@
 //! Matches are byte ranges on char boundaries, non-overlapping, in text order. Empty matches
 //! (`^`, `a*` between the `a`s) are skipped: selecting one shows nothing and replacing at one
 //! would never move past it.
+//!
+//! The find bar works on a large file without a list of every match: a query compiles once to
+//! a [`Search`], which finds the match after or before a place ([`Search::find_from`],
+//! [`Search::find_before`], scanning only as far as the match) and walks the matches from a
+//! place in text order ([`Search::matches_from`], [`MatchIter`]), so they can be counted a
+//! piece at a time (`ui/find_state.rs`). [`Search::replace_all`] builds the new text in one
+//! pass over the matches, in a buffer with the editor's room for edits.
 
 use std::fmt;
 use std::ops::Range;
@@ -74,6 +81,98 @@ pub fn find_all(
     Ok(matches_of(&re, text, opts))
 }
 
+/// A compiled query (see the module header). Cloning it is cheap (the regex is shared).
+#[derive(Clone, Debug)]
+pub struct Search {
+    re: Regex,
+    opts: SearchOptions,
+}
+
+impl Search {
+    /// Compile `query`; `None` for an empty query, which matches nothing.
+    pub fn new(query: &str, opts: SearchOptions) -> Result<Option<Search>, SearchError> {
+        Ok(compile(query, opts)?.map(|re| Search { re, opts }))
+    }
+
+    /// The matches of `text` in order, from the search's place `from`: a match end (or 0)
+    /// walks on in the same matches [`find_all`] gives.
+    pub fn matches_from<'t>(&self, text: &'t str, from: usize) -> MatchIter<'_, 't> {
+        MatchIter {
+            re: &self.re,
+            opts: self.opts,
+            text,
+            pos: from,
+        }
+    }
+
+    /// The first match starting at or after byte `from`.
+    pub fn find_from(&self, text: &str, from: usize) -> Option<Range<usize>> {
+        let mut from = from.min(text.len() + 1);
+        while from <= text.len() && !text.is_char_boundary(from) {
+            from += 1;
+        }
+        self.matches_from(text, from).next()
+    }
+
+    /// The last match starting before byte `before`, found by searching windows of the text
+    /// before it, each twice as long as the last, so a match close before costs little.
+    pub fn find_before(&self, text: &str, before: usize) -> Option<Range<usize>> {
+        let before = before.min(text.len());
+        let mut window = 4096;
+        loop {
+            let mut start = before.saturating_sub(window);
+            while !text.is_char_boundary(start) {
+                start -= 1;
+            }
+            let last = self
+                .matches_from(text, start)
+                .take_while(|m| m.start < before)
+                .last();
+            if last.is_some() || start == 0 {
+                return last;
+            }
+            window *= 2;
+        }
+    }
+}
+
+/// The matches of a [`Search`] in order from a place (see [`Search::matches_from`]).
+pub struct MatchIter<'s, 't> {
+    re: &'s Regex,
+    opts: SearchOptions,
+    text: &'t str,
+    pos: usize,
+}
+
+impl MatchIter<'_, '_> {
+    /// Where the walk goes on from: past the last match it gave (or the last one it turned
+    /// down); past the end of the text once it is done.
+    pub fn pos(&self) -> usize {
+        self.pos
+    }
+}
+
+impl Iterator for MatchIter<'_, '_> {
+    type Item = Range<usize>;
+
+    fn next(&mut self) -> Option<Range<usize>> {
+        let text = self.text;
+        while self.pos <= text.len() {
+            let Some(m) = self.re.find_at(text, self.pos) else {
+                self.pos = text.len() + 1;
+                return None;
+            };
+            let range = m.range();
+            if !range.is_empty() && (!self.opts.whole_word || is_whole_word(text, &range)) {
+                self.pos = range.end;
+                return Some(range);
+            }
+            self.pos = next_char_boundary(text, range.start);
+        }
+        None
+    }
+}
+
 /// The index of the first match starting at or after byte `from`, wrapping to the first
 /// match; `None` when there are none.
 pub fn next_match(matches: &[Range<usize>], from: usize) -> Option<usize> {
@@ -128,19 +227,29 @@ pub fn replace_all(
     replacement: &str,
     opts: SearchOptions,
 ) -> Result<(String, usize), SearchError> {
-    let Some(re) = compile(query, opts)? else {
-        return Ok((text.to_owned(), 0));
-    };
-    let matches = matches_of(&re, text, opts);
-    let mut out = String::with_capacity(text.len());
-    let mut last = 0;
-    for m in &matches {
-        out.push_str(&text[last..m.start]);
-        out.push_str(&expansion(&re, text, m, replacement, opts));
-        last = m.end;
+    let replaced = Search::new(query, opts)?.and_then(|s| s.replace_all(text, replacement));
+    Ok(replaced.unwrap_or_else(|| (text.to_owned(), 0)))
+}
+
+impl Search {
+    /// Replace every match of `text`: the new text and how many were replaced, or `None` when
+    /// there is no match (and no copy of the text is made). The text is built in one walk over
+    /// the matches, in a buffer with the room the editor keeps for edits
+    /// (`agg_gui::text_buffer_capacity`), so it becomes the editor's buffer as it is.
+    pub fn replace_all(&self, text: &str, replacement: &str) -> Option<(String, usize)> {
+        let mut matches = self.matches_from(text, 0).peekable();
+        matches.peek()?;
+        let mut out = String::with_capacity(agg_gui::text_buffer_capacity(text.len()));
+        let (mut last, mut count) = (0, 0);
+        for m in matches {
+            out.push_str(&text[last..m.start]);
+            out.push_str(&expansion(&self.re, text, &m, replacement, self.opts));
+            last = m.end;
+            count += 1;
+        }
+        out.push_str(&text[last..]);
+        Some((out, count))
     }
-    out.push_str(&text[last..]);
-    Ok((out, matches.len()))
 }
 
 /// Whether `c` is a word character for the whole-word option.
@@ -173,21 +282,13 @@ fn compile(query: &str, opts: SearchOptions) -> Result<Option<Regex>, SearchErro
 
 /// The accepted, non-empty matches of `re` in `text`, in order.
 fn matches_of(re: &Regex, text: &str, opts: SearchOptions) -> Vec<Range<usize>> {
-    let mut out = Vec::new();
-    let mut pos = 0;
-    while pos <= text.len() {
-        let Some(m) = re.find_at(text, pos) else {
-            break;
-        };
-        let range = m.range();
-        if !range.is_empty() && (!opts.whole_word || is_whole_word(text, &range)) {
-            pos = range.end;
-            out.push(range);
-        } else {
-            pos = next_char_boundary(text, range.start);
-        }
+    MatchIter {
+        re,
+        opts,
+        text,
+        pos: 0,
     }
-    out
+    .collect()
 }
 
 /// Whether neither neighbour of `range` is a word character.
