@@ -36,3 +36,8 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # Panic reports to the MatterHackers CrashReporter, with the user's consent; the release
 # workflow compiles the ingest key in (CRASH_REPORTER_KEY), so other builds never send.
 crash-report = { version = "0.2", features = ["agg-gui"] }
+
+[target.'cfg(windows)'.dependencies]
+# Joins the console of the terminal that started the (windowed) app, so its output shows there
+# (`console.rs`): a safe wrapper, since this project has no `unsafe`.
+win32console = "0.1.5"

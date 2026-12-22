@@ -18,7 +18,17 @@
 //!
 //! A panic is saved by the `crash-report` crate in the session's folder; the next start sends it
 //! (when the user chose "always") or asks once with the crate's prompt over the app.
+//!
+//! On Windows the binary is a windowed program, debug builds included: a console program gets a
+//! black console window behind the app whenever it is started from the Start menu or Explorer.
+//! `console.rs` joins the terminal it was started from for the runs made for their output
+//! (`AGG_GUI_TRACE_STARTUP`, `NOTEWELL_SCREENSHOT`), so it shows there; other runs stay out of it.
+//! `tests/windows_subsystem.rs` checks the built executable.
 
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
+#[cfg(windows)]
+mod console;
 mod desktop;
 mod platform;
 mod search_files;
@@ -39,6 +49,10 @@ use platform::NativePlatform;
 const AUTOSAVE_EVERY: Duration = Duration::from_secs(30);
 
 fn main() -> Result<(), ShellError> {
+    // Before anything can print.
+    #[cfg(windows)]
+    console::attach_to_parent();
+
     let screenshot = std::env::var_os("NOTEWELL_SCREENSHOT").map(PathBuf::from);
     let mut config = ShellConfig::new(APP_NAME)
         .with_logical_size(1280.0, 800.0)

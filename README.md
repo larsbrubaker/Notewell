@@ -82,9 +82,13 @@ from this folder, run
 
 ```powershell
 $env:AGG_GUI_TRACE_STARTUP = '1'
-.\target\release\notewell.exe
+.\target\release\notewell.exe | Out-Host
 Remove-Item Env:AGG_GUI_TRACE_STARTUP
 ```
+
+and close the window when you have the times. Notewell is a windowed program on Windows, so
+without `| Out-Host` PowerShell does not wait for it: the prompt returns at once and the lines
+appear after it.
 
 On macOS or Linux, run `AGG_GUI_TRACE_STARTUP=1 ./target/release/notewell`.
 The shell prints the graphics backend and adapter, plus cumulative times from shell
