@@ -591,7 +591,12 @@ fn the_results_look_right_in_both_themes_and_sizes() {
             let mut s = Search::over_the_samples(size);
             s.h.state.set_theme_preference(theme);
             s.search("sidebar");
-            s.click_row(Match(1, 2));
+            // Which files match changes with the sources, so not one at a fixed place.
+            let file = s.h.state.with_search_results(|results| {
+                let mut files = results.files().iter();
+                files.position(|f| f.found.matches.len() >= 3)
+            });
+            s.click_row(Match(file.expect("a file with three matches"), 2));
             s.h.snapshot(&format!("folder-search-{name}"));
             s.press_command_shift('f');
             s.press(Key::ArrowDown);

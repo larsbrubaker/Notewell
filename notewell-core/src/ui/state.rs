@@ -231,14 +231,19 @@ impl AppState {
     /// Once per frame (the tree calls it from layout; the native shell also from `on_frame`):
     /// keep an edited preview tab, push a changed window title to the platform, drop a close
     /// queue whose sheet was dismissed some other way, follow the OS theme while on System
-    /// ([`AppState::poll_system_theme`]) and look at the files under the open tabs
-    /// ([`AppState::poll_disk`]), each at most every couple of seconds, read the snippets
-    /// again after a file in their folder was saved (`snippet_state.rs`), and move the search in
-    /// the sidebar's files along (`folder_search_state.rs`).
+    /// ([`AppState::poll_system_theme`]) and look at the files under the open tabs and the
+    /// sidebar's folders ([`AppState::poll_disk`]), each at most every couple of seconds, after a
+    /// save list the sidebar's folders again (`folder_tree.rs`) and read the snippets again when
+    /// the file is in their folder (`snippet_state.rs`), and move the search in the sidebar's
+    /// files along (`folder_search_state.rs`).
     pub fn sync_frame(&self) {
         self.poll_system_theme();
         self.poll_disk();
-        self.reload_snippets_after_saves();
+        let saved = self.workspace.borrow_mut().take_saved_paths();
+        if !saved.is_empty() {
+            self.refresh_sidebar();
+            self.reload_snippets_after_saves(&saved);
+        }
         self.poll_folder_search();
         let title = {
             let mut ws = self.workspace.borrow_mut();

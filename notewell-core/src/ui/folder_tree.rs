@@ -4,20 +4,23 @@
 //! (`folder_search_results.rs`) take the tree's place; the tree is only hidden, so it comes back
 //! with its folders expanded and scrolled as they were.
 //!
-//! The tree lists a folder through `Platform::list_dir` (sorted folders first by the
-//! platform) only when it is first expanded, and lists it again each time it is expanded, so
-//! a collapse / expand picks up new files. A click on a folder row toggles it; a single click
-//! on a file opens it as the preview tab, a double click opens it pinned. The active
-//! document's row is highlighted. When the workspace's sidebar root changes the tree starts
-//! over from the new root. Entries named exactly `.git` (a repository's internals, or a
-//! submodule's pointer file) are not listed; `.github`, `.gitignore` and the like are.
+//! The tree caches the listings of the root and the expanded folders, sorted folders first by
+//! the platform. The disk poll and successful saves refresh those listings, also while results
+//! hide the tree; a collapsed folder's is dropped, so expanding it lists it again. A click on a
+//! folder row toggles it; a single click on a file opens it as the preview tab, a double click
+//! opens it pinned. The active document's row is highlighted. When the workspace's sidebar root
+//! changes the tree starts over from the new root. Entries named exactly `.git` (a repository's
+//! internals, or a submodule's pointer file) are not listed; `.github`, `.gitignore` and the
+//! like are.
 //! A right-click on a row or on the header opens its menu (`folder_tree_menu.rs`) and does
 //! nothing else; the row the menu is for keeps the hover fill while it is open.
 //! A file named like a picture (a raster's extension, or `.svg`) gets the picture icon; the
 //! tab it opens decides by the file's content (`image_format.rs`).
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use agg_gui::{
@@ -31,7 +34,39 @@ use super::state::AppState;
 use super::{folder_search_panel, folder_search_results};
 use crate::fonts::fa;
 use crate::language::Language;
-use crate::platform::{DirEntry, HIDDEN_NAME};
+use crate::platform::{DirEntry, Platform, HIDDEN_NAME};
+
+pub(super) type Listings = RefCell<HashMap<PathBuf, Vec<DirEntry>>>;
+
+fn read_listing(platform: &dyn Platform, dir: &Path) -> std::io::Result<Vec<DirEntry>> {
+    let mut entries = platform.list_dir(dir)?;
+    entries.retain(|e| e.name != HIDDEN_NAME);
+    Ok(entries)
+}
+
+impl AppState {
+    pub(super) fn refresh_sidebar(&self) -> bool {
+        let Some(listings) = self.disk_cells().listings.borrow().upgrade() else {
+            return false;
+        };
+        let mut changed = false;
+        for (dir, entries) in listings.borrow_mut().iter_mut() {
+            let current = match read_listing(&**self.platform(), dir) {
+                Ok(current) => current,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+                Err(_) => continue, // Keep the last good listing on transient errors.
+            };
+            if *entries != current {
+                *entries = current;
+                changed = true;
+            }
+        }
+        if changed {
+            agg_gui::animation::request_layout();
+        }
+        changed
+    }
+}
 
 /// Height of one tree row.
 pub const ROW_HEIGHT: f64 = 22.0;
@@ -206,7 +241,7 @@ pub struct FolderTree {
     state: AppState,
     root: Option<PathBuf>,
     expanded: HashSet<PathBuf>,
-    listings: HashMap<PathBuf, Vec<DirEntry>>,
+    listings: Rc<Listings>,
     rows: Vec<Row>,
     hover: Option<usize>,
     menu: TreeMenu,
@@ -214,6 +249,11 @@ pub struct FolderTree {
 
 impl FolderTree {
     pub fn new(state: AppState) -> FolderTree {
+        let listings = Rc::new(Listings::default());
+        state
+            .disk_cells()
+            .listings
+            .replace(Rc::downgrade(&listings));
         let mut base = WidgetBase::new();
         base.h_anchor = HAnchor::STRETCH;
         FolderTree {
@@ -223,7 +263,7 @@ impl FolderTree {
             state,
             root: None,
             expanded: HashSet::new(),
-            listings: HashMap::new(),
+            listings,
             rows: Vec::new(),
             hover: None,
             menu: TreeMenu::new(),
@@ -244,16 +284,6 @@ impl FolderTree {
         ))
     }
 
-    fn listing(&mut self, dir: &Path) -> Vec<DirEntry> {
-        if let Some(entries) = self.listings.get(dir) {
-            return entries.clone();
-        }
-        let mut entries = self.state.platform().list_dir(dir).unwrap_or_default();
-        entries.retain(|e| e.name != HIDDEN_NAME);
-        self.listings.insert(dir.to_path_buf(), entries.clone());
-        entries
-    }
-
     /// Rebuild the visible rows (a new root resets the tree).
     fn refresh_rows(&mut self) {
         let root = self
@@ -265,29 +295,38 @@ impl FolderTree {
         if root != self.root {
             self.root = root.clone();
             self.expanded.clear();
-            self.listings.clear();
+            self.listings.borrow_mut().clear();
         }
         self.rows.clear();
         if let Some(root) = root {
-            self.push_rows(&root, 0);
+            // Reuse only listings reached by the traversal. Collapsed or removed
+            // subtrees drop out of the poll, even if their children were expanded.
+            let mut old = self.listings.take();
+            self.push_rows(&root, 0, &mut old);
         }
     }
 
-    fn push_rows(&mut self, dir: &Path, depth: usize) {
-        for entry in self.listing(dir) {
+    fn push_rows(&mut self, dir: &Path, depth: usize, old: &mut HashMap<PathBuf, Vec<DirEntry>>) {
+        let entries = old
+            .remove(dir)
+            .unwrap_or_else(|| read_listing(&**self.state.platform(), dir).unwrap_or_default());
+        for entry in &entries {
             let path = dir.join(&entry.name);
             let expanded = entry.is_dir && self.expanded.contains(&path);
             self.rows.push(Row {
                 depth,
                 path: path.clone(),
-                name: entry.name,
+                name: entry.name.clone(),
                 is_dir: entry.is_dir,
                 expanded,
             });
             if expanded {
-                self.push_rows(&path, depth + 1);
+                self.push_rows(&path, depth + 1, old);
             }
         }
+        self.listings
+            .borrow_mut()
+            .insert(dir.to_path_buf(), entries);
     }
 
     fn row_at(&self, pos: Point) -> Option<usize> {
@@ -302,8 +341,6 @@ impl FolderTree {
     /// Expand the folder at `path`, or collapse it when it is expanded.
     fn toggle(&mut self, path: PathBuf) {
         if !self.expanded.remove(&path) {
-            // List again on every expand so the folder shows what is there now.
-            self.listings.remove(&path);
             self.expanded.insert(path);
         }
         agg_gui::animation::request_layout();
@@ -345,6 +382,10 @@ impl FolderTree {
 
 impl Widget for FolderTree {
     crate::widget_common!("FolderTree");
+
+    fn next_draw_deadline(&self) -> Option<web_time::Instant> {
+        self.state.next_disk_poll()
+    }
 
     fn layout(&mut self, available: Size) -> Size {
         self.refresh_rows();

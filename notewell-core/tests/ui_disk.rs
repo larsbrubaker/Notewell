@@ -4,18 +4,23 @@
 //! own saves never trigger it, a save over an unanswered change asks first, and a file touched
 //! without changing is left alone. The poll runs on agg-gui's virtual clock.
 //!
+//! The same poll keeps the sidebar's tree up to date: also while search results hide it, and
+//! under an open right-click menu, which stays where it is and for the row it was opened on.
+//!
 //! `NOTEWELL_SNAPSHOT_DIR=dir cargo test --test ui_disk` writes the two banners there
 //! (`disk-changed-banner-*.png`, `disk-deleted-banner-*.png`).
 
 mod common;
 
 use agg_gui::clock;
-use agg_gui::DocumentTabs;
+use agg_gui::{DocumentTabs, Widget};
+use common::search::{Search, ROOT};
 use common::{Harness, DESKTOP, NARROW};
 use notewell_core::samples::demo_platform;
 use notewell_core::ui::disk_state::{DiskQuestion, DISK_POLL};
+use notewell_core::ui::folder_tree::FolderTree;
 use notewell_core::{DiskState, MemoryPlatform, Platform};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const NOTES: &str = "/notewell/notes.txt";
 
@@ -555,4 +560,150 @@ fn reload_on_a_clean_tab_needs_no_confirm() {
     assert_eq!(h.active_text(), big + "theirs\n");
     assert_eq!(disk_state(&h), DiskState::InSync);
     assert!(!h.has("disk-banner"));
+}
+
+#[test]
+fn sidebar_tracks_external_changes_in_root_and_expanded_folders() {
+    let _clock = clock::scoped_virtual(None);
+    let mut h = Harness::new(DESKTOP);
+    let tree = |h: &Harness| h.widget::<FolderTree>("FolderTree").row_paths();
+    let row = h
+        .widget::<FolderTree>("FolderTree")
+        .row_center(Path::new("/notewell/notewell-core"))
+        .unwrap();
+    let rect = h.rect("folder-tree");
+    let (x, y) = h.shell(rect.x + row.x, rect.y + row.y);
+    h.click_at(x, y, agg_gui::MouseButton::Left);
+    assert!(!h.state.check_disk_now());
+    assert_eq!(
+        h.widget::<FolderTree>("FolderTree").next_draw_deadline(),
+        Some(clock::now() + DISK_POLL)
+    );
+    let nested = Path::new("/notewell/notewell-core/new.txt");
+    h.platform.insert_file(NOTES, "root");
+    h.platform.insert_file(nested, "nested");
+    assert!(!h.state.poll_disk());
+    clock::advance(DISK_POLL);
+    assert!(h.state.poll_disk());
+    assert!(agg_gui::animation::layout_requested());
+    h.settle();
+    assert!(tree(&h).contains(&NOTES.into()));
+    assert!(tree(&h).contains(&nested.into()));
+    assert!(h.platform.remove_file(NOTES));
+    assert!(h.platform.remove_file(nested));
+    clock::advance(DISK_POLL);
+    h.settle();
+    assert!(!tree(&h).contains(&NOTES.into()));
+    assert!(!tree(&h).contains(&nested.into()));
+    assert!(!h.state.check_disk_now());
+}
+
+#[test]
+fn sidebar_shows_a_new_save_before_the_next_poll() {
+    let _clock = clock::scoped_virtual(None);
+    let mut h = Harness::new(DESKTOP);
+    h.state.new_tab();
+    h.platform.queue_save_path(Some(NOTES.into()));
+    h.state.save_active_as();
+    h.settle();
+    assert!(h
+        .widget::<FolderTree>("FolderTree")
+        .row_center(Path::new(NOTES))
+        .is_some());
+}
+
+/// `relative` in the folder [`Search`] has in its sidebar.
+fn work(relative: &str) -> PathBuf {
+    Path::new(ROOT).join(relative)
+}
+
+#[test]
+fn expanding_a_folder_lists_it_again_between_polls() {
+    let _clock = clock::scoped_virtual(None);
+    let mut s = Search::new(DESKTOP);
+    s.click_tree("src");
+    s.click_tree("src");
+    s.h.platform.insert_file(work("src/clicked.rs"), "x\n");
+    s.click_tree("src");
+    assert!(s.tree_rows().contains(&work("src/clicked.rs")));
+    // The same through the menu.
+    for label in ["Collapse", "Expand"] {
+        s.h.platform.insert_file(work("src/menu.rs"), "x\n");
+        s.click_tree_with("src", agg_gui::MouseButton::Right);
+        s.choose("FolderTree", "folder-tree", label);
+    }
+    assert!(s.tree_rows().contains(&work("src/menu.rs")));
+}
+
+#[test]
+fn files_created_while_search_results_hide_the_tree_are_in_it_afterwards() {
+    let _clock = clock::scoped_virtual(None);
+    let mut s = Search::with_files(DESKTOP, |p| {
+        for i in 0..100 {
+            p.insert_file(work(&format!("many{i:03}.txt")), "x\n");
+        }
+    });
+    s.click_tree("src");
+    for _ in 0..8 {
+        s.h.wheel_over("sidebar", -1.0, agg_gui::Modifiers::default());
+    }
+    let top = |s: &Search| {
+        let tree = s.h.rect("folder-tree");
+        tree.y + tree.height
+    };
+    let (scrolled, mut want) = (top(&s), s.tree_rows());
+    assert!(want.contains(&work("src/main.rs")), "expanded");
+    s.search("needle");
+    assert!(!s.has("folder-tree"));
+
+    // One the poll sees while the results show, one it sees in the frame the tree returns.
+    s.h.platform.insert_file(work("src/polled.rs"), "x\n");
+    clock::advance(DISK_POLL);
+    s.settle();
+    assert!(!s.has("folder-tree"), "the results stay");
+    s.h.platform.insert_file(work("zz-late.txt"), "x\n");
+    clock::advance(DISK_POLL);
+    s.click_named("folder-search-clear");
+
+    let main = want.iter().position(|p| *p == work("src/main.rs"));
+    want.insert(main.expect("listed") + 1, work("src/polled.rs"));
+    want.push(work("zz-late.txt"));
+    assert_eq!(s.tree_rows(), want, "both are listed, `src` still expanded");
+    assert_eq!(top(&s), scrolled, "scrolled as before");
+}
+
+#[test]
+fn an_open_tree_menu_stays_put_and_for_its_file_while_rows_come_and_go() {
+    let _clock = clock::scoped_virtual(None);
+    let _clip = agg_gui::clipboard::simulate();
+    const COPY: (&str, &str, &str) = ("FolderTree", "folder-tree", "Copy Path");
+    for adds in [true, false] {
+        // `above.txt` sorts before the clicked `guide.md`.
+        let mut s = Search::with_files(DESKTOP, |p| {
+            if !adds {
+                p.insert_file(work("above.txt"), "x\n");
+            }
+        });
+        let index = |s: &Search| s.tree_rows().iter().position(|p| *p == work("guide.md"));
+        let before = index(&s).expect("listed");
+        s.click_tree_with("guide.md", agg_gui::MouseButton::Right);
+        let at = s.menu_point(COPY.0, COPY.1, COPY.2);
+        if adds {
+            s.h.platform.insert_file(work("above.txt"), "x\n");
+        } else {
+            assert!(s.h.platform.remove_file(work("above.txt")));
+        }
+        clock::advance(DISK_POLL);
+        s.settle();
+        let moved = if adds { before + 1 } else { before - 1 };
+        assert_eq!(index(&s), Some(moved), "the row moved under the menu");
+        assert_eq!(
+            s.menu_point(COPY.0, COPY.1, COPY.2),
+            at,
+            "the menu did not (a row added: {adds})"
+        );
+        s.h.click_at(at.0, at.1, agg_gui::MouseButton::Left);
+        let copied = agg_gui::clipboard::get_text().unwrap_or_default();
+        assert_eq!(copied.replace('\\', "/"), format!("{ROOT}/guide.md"));
+    }
 }

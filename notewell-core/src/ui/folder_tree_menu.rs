@@ -7,7 +7,8 @@
 //! forward their paint, events and overlay to it. The menu
 //! opens at the pointer and paints from the global overlay, so neither the scroll view nor the
 //! narrow sidebar cuts it off. It is modal while open: a press outside only closes it, and the
-//! wheel does not scroll the tree out from under it.
+//! wheel does not scroll the tree out from under it. It stays where it opened when the rows
+//! change underneath (the disk poll, a running search), so a click lands on the entry aimed at.
 //!
 //! The path clicked, and the sidebar root its relative path is taken from, are captured when
 //! the menu opens ([`Target`]), so an action applies to what was clicked even if the rows have
@@ -180,7 +181,11 @@ impl TreeMenu {
     pub(super) fn open(&mut self, state: &AppState, target: Target, pos: Point) {
         let desktop = state.platform().can_show_in_file_manager();
         self.menu.replace_items(entries(target.kind, desktop));
-        self.menu.open_at_local(pos);
+        // At a window position, not `open_at_local`: that follows the host's lower left corner,
+        // which moves when rows come or go while the menu is open.
+        let origin = self.menu.root_origin();
+        self.menu
+            .open_at(Point::new(origin.x + pos.x, origin.y + pos.y));
         self.target = Some(target);
         agg_gui::animation::request_draw();
     }

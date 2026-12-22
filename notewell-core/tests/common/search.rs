@@ -203,8 +203,9 @@ impl Search {
         self.click_tree_with(relative, MouseButton::Left);
     }
 
-    /// Click the entry `label` of the menu open in the widget of `type_name` named `name`.
-    pub fn choose(&mut self, type_name: &str, name: &str, label: &str) {
+    /// The middle, in shell coordinates, of the entry `label` of the menu open in the widget of
+    /// `type_name` named `name`.
+    pub fn menu_point(&self, type_name: &str, name: &str, label: &str) -> (f64, f64) {
         let host = find_widget_by_type(self.h.app.root(), type_name).expect("the menu's host");
         let mut out = Vec::new();
         host.find_named_targets(&menu_row_name(&MenuItem::action(label, "")), &mut out);
@@ -213,10 +214,15 @@ impl Search {
             .unwrap_or_else(|| panic!("no entry {label}"))
             .rect_local;
         let at = self.h.rect(name);
-        let (x, y) = self.h.shell(
+        self.h.shell(
             at.x + row.x + row.width / 2.0,
             at.y + row.y + row.height / 2.0,
-        );
+        )
+    }
+
+    /// Click the entry `label` of the menu open in the widget of `type_name` named `name`.
+    pub fn choose(&mut self, type_name: &str, name: &str, label: &str) {
+        let (x, y) = self.menu_point(type_name, name, label);
         self.h.click_at(x, y, MouseButton::Left);
     }
 
