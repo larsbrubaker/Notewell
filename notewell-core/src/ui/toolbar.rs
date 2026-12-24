@@ -2,8 +2,7 @@
 //!
 //! - Show / hide the sidebar, at the far left as in VS Code: a plain button (never lit, the
 //!   sidebar itself shows whether it is open) whose tooltip says what a click does. Its icon is
-//!   agg-gui's stock "panel left" vector icon (`agg_gui::paint_panel_left_icon`), the one icon
-//!   that is not a Font Awesome glyph: 4.7 has no panel icon. It is drawn in the button's text
+//!   agg-gui's stock "panel left" vector icon (`agg_gui::paint_panel_left_icon`), drawn in the button's text
 //!   colour, in a box the size of the glyphs beside it ([`SIDEBAR_ICON`]);
 //! - New, Open files (a right-click or long press opens the Recent menu instead,
 //!   `recent_menu.rs`), Open folder, Save, Save all;
@@ -166,13 +165,15 @@ fn build_row(state: &AppState) -> Box<dyn Widget> {
             ));
         }
         add(separator());
-        let wrap = toggle(state, fa::LEVEL_DOWN, "Word wrap".to_owned(), |s| {
-            s.toggle_word_wrap()
-        })
-        .with_active_fn({
-            let s = state.clone();
-            move || s.workspace().borrow().word_wrap()
-        });
+        let s = state.clone();
+        let wrap = icon_button(state, "", "Word wrap".to_owned())
+            .with_icon_painter(paint_word_wrap)
+            .with_name("word-wrap")
+            .on_click(move || s.toggle_word_wrap())
+            .with_active_fn({
+                let s = state.clone();
+                move || s.workspace().borrow().word_wrap()
+            });
         add(Box::new(wrap));
     }
     let theme_icon = if dark { fa::MOON_O } else { fa::SUN_O };
@@ -252,14 +253,40 @@ fn toggle(
     action: impl Fn(&AppState) + 'static,
 ) -> Button {
     let s = state.clone();
-    Button::new(icon.to_string(), Arc::clone(&state.fonts().ui))
+    icon_button(state, &icon.to_string(), tooltip).on_click(move || action(&s))
+}
+
+fn icon_button(state: &AppState, label: &str, tooltip: String) -> Button {
+    Button::new(label, Arc::clone(&state.fonts().ui))
         .with_font_size(ICON_FONT_SIZE)
         .with_ghost()
         .with_focus_on_click(false)
         .with_compact()
         .with_min_size(ICON_BUTTON)
         .with_tooltip(tooltip)
-        .on_click(move || action(&s))
+}
+
+/// A long middle line returning to the next line of text.
+fn paint_word_wrap(ctx: &mut dyn agg_gui::DrawCtx, size: Size, color: agg_gui::Color) {
+    ctx.save();
+    ctx.translate((size.width / 2.).round(), (size.height / 2.).round());
+    ctx.set_stroke_color(color);
+    ctx.set_line_width(1.75);
+    ctx.begin_path();
+    ctx.move_to(-8., 6.);
+    ctx.line_to(6., 6.);
+    ctx.move_to(-8., 1.);
+    ctx.line_to(4., 1.);
+    ctx.quad_to(8., 1., 8., -2.);
+    ctx.quad_to(8., -5., 4., -5.);
+    ctx.line_to(0., -5.);
+    ctx.move_to(2.5, -2.5);
+    ctx.line_to(0., -5.);
+    ctx.line_to(2.5, -7.5);
+    ctx.move_to(-8., -5.);
+    ctx.line_to(-3., -5.);
+    ctx.stroke();
+    ctx.restore();
 }
 
 /// Whether Save and Find are enabled on this tab.

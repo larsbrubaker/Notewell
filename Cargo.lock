@@ -2569,7 +2569,7 @@ dependencies = [
 
 [[package]]
 name = "notewell-core"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "agg-gui",
  "agg-view3d",
@@ -2583,7 +2583,7 @@ dependencies = [
 
 [[package]]
 name = "notewell-native"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "agg-gui",
  "agg-gui-shell",
@@ -2597,7 +2597,7 @@ dependencies = [
 
 [[package]]
 name = "notewell-web"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "agg-gui-web-shell",
  "js-sys",
