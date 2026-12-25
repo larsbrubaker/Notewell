@@ -15,8 +15,9 @@
 //! - for a file with mixed line endings, the original bytes, written back unchanged while the
 //!   text still equals what was loaded (an edited save normalises to the majority ending);
 //! - a read-only flag and reason for bytes that did not decode (or a file that could not be
-//!   read), which refuses every save to the original file; save-as to a *different* file is
-//!   allowed and writes UTF-8 without a BOM, after which the document is an ordinary one;
+//!   read, or that the platform only lets be read), which refuses every save to the original
+//!   file; save-as to a *different* file is allowed and writes UTF-8 without a BOM, after which
+//!   the document is an ordinary one;
 //! - the [`Fingerprint`] of the bytes last loaded or saved, which the session stores beside
 //!   unsaved text so a restore can tell whether the file changed underneath it.
 //!
@@ -231,6 +232,7 @@ impl Document {
         };
         let mut doc = Document::from_bytes(path.to_path_buf(), bytes, default_ending);
         doc.disk_stamp = stamp;
+        doc.honour_platform_read_only(platform);
         Ok(doc)
     }
 

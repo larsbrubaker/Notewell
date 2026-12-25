@@ -10,7 +10,8 @@
     />
     <title>Notewell</title>
     <style>
-      /* Bootstrap-only styling: all visible UI is painted by agg-gui into the canvas. */
+      /* Bootstrap-only styling: all of the app's UI is painted by agg-gui into the canvas. The
+         one exception is the notice below, shown before there is an app to paint it. */
       html,
       body {
         margin: 0;
@@ -28,10 +29,30 @@
         height: 100vh;
         outline: none;
       }
+      #notewell-loading {
+        position: fixed;
+        inset: 0;
+        margin: 0;
+        padding: 24px;
+        background: #ffffff;
+        color: #1e1f22;
+        font: 16px sans-serif;
+      }
+      #notewell-loading[hidden] {
+        display: none;
+      }
+      @media (prefers-color-scheme: dark) {
+        #notewell-loading {
+          background: #1e1f22;
+          color: #f3f5fa;
+        }
+      }
     </style>
   </head>
   <body>
     <canvas id="notewell-canvas" tabindex="0"></canvas>
+    <!-- Shown by main.ts while a docs link (?docs=) loads, removed when the app starts. -->
+    <p id="notewell-loading" role="status" hidden></p>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

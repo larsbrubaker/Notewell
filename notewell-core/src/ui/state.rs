@@ -14,7 +14,8 @@
 //! sidebar's files in `folder_search_state.rs`. The theme (System / Light /
 //! Dark, and following the OS) is in `theme_state.rs`; following the files on disk and the
 //! questions it asks in `disk_state.rs`; the recent files in `recent_menu.rs`; the zoom in
-//! `zoom.rs`; the user snippets in `snippet_state.rs`.
+//! `zoom.rs`; the user snippets in `snippet_state.rs`; following a served page's links in
+//! `doc_links.rs`.
 //!
 //! Borrow rule: a method borrows the workspace only for its own statements and never across a
 //! call into another `AppState` method, so a widget painting the next frame always can.
@@ -58,6 +59,9 @@ struct UiCells {
     window_title: RefCell<Option<String>>,
     /// A focus request to make after the whole tree has laid out (see [`AppState::focus_later`]).
     pending_focus: Cell<Option<FocusId>>,
+    /// The page and heading a followed link leads to, until its view scrolls there
+    /// (`doc_links.rs`).
+    pending_heading: RefCell<Option<(PathBuf, String)>>,
 }
 
 /// Everything the widget tree reads and drives. Cheap to clone (shared handles).
@@ -108,6 +112,7 @@ impl AppState {
                 split_ratio: SplitterRatio::new(0.5),
                 window_title: RefCell::new(None),
                 pending_focus: Cell::new(None),
+                pending_heading: RefCell::new(None),
             }),
             find: Rc::new(FindCells::default()),
             folder_search: Rc::new(FolderSearchCells::default()),
@@ -200,6 +205,11 @@ impl AppState {
     /// The loaded user snippets (`snippet_state.rs`).
     pub(super) fn snippet_cells(&self) -> &SnippetCells {
         &self.snippets
+    }
+
+    /// The heading a followed link leads to (`doc_links.rs`).
+    pub(super) fn pending_heading(&self) -> &RefCell<Option<(PathBuf, String)>> {
+        &self.ui.pending_heading
     }
 
     /// Give the widget with `id` the keyboard once the whole tree has laid out this frame, so
@@ -619,8 +629,17 @@ impl AppState {
     }
 
     /// Switch the active document between LF and CRLF (the status bar's line-ending item); a
-    /// classic-Mac CR document goes to LF.
+    /// classic-Mac CR document goes to LF. A file the platform only lets be read keeps its own,
+    /// with the reason in the status bar.
     pub fn toggle_line_ending(&self) {
+        let held = {
+            let ws = self.workspace.borrow();
+            let path = ws.active_document().and_then(Document::path);
+            path.and_then(|path| self.platform.read_only_reason(path))
+        };
+        if let Some(reason) = held {
+            return self.set_message(format!("Read-only: {reason}"));
+        }
         let mut ws = self.workspace.borrow_mut();
         if let Some(doc) = ws.active_document_mut() {
             let next = match doc.line_ending() {

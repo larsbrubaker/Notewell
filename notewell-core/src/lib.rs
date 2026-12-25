@@ -26,6 +26,7 @@
 //! - [`snippets`] — VS Code-style user snippets: their files, matching a typed prefix, and
 //!   expanding a body (variables, tab stops) with the local date and time; no widgets.
 //! - [`samples`] — the web demo's sample folder (Notewell's own sources).
+//! - [`served_docs`] — a folder of docs on the web demo's site, opened read-only from its url.
 //! - [`fonts`] — the UI and code faces, Font Awesome code points.
 //! - [`ui`] — the widget tree: toolbar, tabs, sidebar, editor, status bar, and `AppState`,
 //!   the actions they trigger. The shells call [`install_theme_and_fonts`], make an
@@ -52,6 +53,7 @@ pub mod platform;
 pub mod recent;
 pub mod samples;
 pub mod search;
+pub mod served_docs;
 pub mod session;
 pub mod snippets;
 pub mod text_digest;

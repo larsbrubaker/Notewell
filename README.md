@@ -61,6 +61,20 @@ Notewell's own source code.
 - **Picks up where you left off** — open tabs, including unsaved text, come back next time,
   with the recent files and the zoom.
 
+## Open a folder of docs from a link
+
+The web version can open a folder of Markdown pages served from the same site, read-only:
+`https://larsbrubaker.github.io/Notewell/?docs=/project/guide/&open=getting-started.md`. `docs`
+is the folder's path on the site; `open` is the page to show (the first one if left out). The
+folder needs a `manifest.json` that lists its pages:
+
+```json
+{ "title": "Project guide", "pages": [{ "path": "index.md" }, { "path": "getting-started.md" }] }
+```
+
+Links between the pages open in Notewell, and web links open in a new browser tab. Such a link
+leaves your own saved tabs and unsaved text alone.
+
 ## Build and run
 
 Notewell builds against agg-gui as a sibling checkout (see `CLAUDE.md`); the easiest way to get

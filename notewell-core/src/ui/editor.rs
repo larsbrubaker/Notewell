@@ -31,6 +31,9 @@
 //! into a cache that outlives the preview's rebuilds and handed to each view as its image
 //! provider, never fetched from the web.
 //!
+//! A click on a link in the non-editing preview asks the platform where it goes
+//! (`doc_links.rs`): nowhere, except in the web demo's served docs.
+//!
 //! The text is drawn at the workspace's zoom (`zoom.rs`): [`CODE_FONT_SIZE`] times the zoom
 //! for the code editor and its gutter, the preview's size likewise, the rendered view scaled
 //! as a whole. The area sits in a [`ZoomWheel`], which turns Ctrl+wheel into zoom steps.
@@ -60,6 +63,7 @@ use agg_gui::{
 };
 
 use super::doc_images::DocImages;
+use super::doc_links::{link_clicks, HeadingScroll};
 use super::gutter::LineGutter;
 use super::image_viewer::ImageViewer;
 use super::kit::{editor_bg, fill_rect, text_centered};
@@ -317,8 +321,9 @@ fn live_preview(
 ) -> Box<dyn Widget> {
     let (epoch_edit, text_edit) = (Rc::clone(edit), Rc::clone(edit));
     let fonts = state.fonts().clone();
-    let images = DocImages::new(path, Rc::clone(state.platform()));
+    let images = DocImages::new(path.clone(), Rc::clone(state.platform()));
     state.watch_pictures(&images);
+    let (link_state, link_path) = (state.clone(), path.clone());
     let view_images = images.clone();
     let preview = Rebuilder::new(
         move || epoch_edit.borrow().epoch,
@@ -332,6 +337,7 @@ fn live_preview(
                     .with_image_url_resolver(view_images.resolver())
                     .with_image_provider(view_images.provider())
                     .with_remote_image_loader(view_images.loader())
+                    .on_link_click(link_clicks(&link_state, link_path.clone()))
                     .with_h_anchor(HAnchor::STRETCH),
             )
         },
@@ -346,7 +352,10 @@ fn live_preview(
         .with_background(editor_bg(&agg_gui::current_visuals()))
         .with_h_anchor(HAnchor::STRETCH)
         .with_v_anchor(VAnchor::STRETCH)
-        .add_flex(Box::new(scroll), 1.0);
+        .add_flex(
+            Box::new(HeadingScroll::new(state, path, scroll).with_name("rendered-page")),
+            1.0,
+        );
     Box::new(images.reads(Box::new(column)))
 }
 

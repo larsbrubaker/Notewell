@@ -1,9 +1,11 @@
 // Browser bootstrap for Notewell.
 //
 // The Rust wasm module (notewell-web, on agg-gui-web-shell) owns everything once it loads:
-// canvas sizing, the frame loop, input and storage. This file only loads it and reports
-// a boot failure. It must NOT render UI beyond the canvas: every button and label is painted by
-// agg-gui inside the canvas.
+// canvas sizing, the frame loop, input and storage. This file only loads it, reports a boot
+// failure, and, for a docs link (`?docs=`), says that the docs are loading until the app starts:
+// they are fetched before there is an app to say so (notewell-web/src/served.rs, which removes
+// the notice). It must NOT render any other UI beyond the canvas: every button and label of the
+// app is painted by agg-gui inside the canvas.
 
 declare const __BUILD_ID__: string;
 
@@ -13,8 +15,14 @@ type WasmModule = {
 
 const canvas = document.getElementById("notewell-canvas") as HTMLCanvasElement;
 
+/** The notice that the docs are loading, until the app starts or fails to. */
+function loadingNotice(): HTMLElement | null {
+  return document.getElementById("notewell-loading");
+}
+
 function showBootError(err: unknown): void {
   console.error("notewell: failed to boot wasm app", err);
+  loadingNotice()?.remove();
   const ctx = canvas.getContext("2d");
   if (!ctx) {
     return;
@@ -38,4 +46,27 @@ async function boot(): Promise<void> {
   await mod.default({ module_or_path: wasmUrl });
 }
 
+/**
+ * Show the notice, and report an uncaught error as a boot failure while it is there: a panic
+ * while the docs are fetched happens after `boot` has returned, so nothing else would show it.
+ */
+function showLoadingDocs(): void {
+  const notice = loadingNotice();
+  if (!notice) {
+    return;
+  }
+  notice.hidden = false;
+  notice.textContent = "Loading the docs\u2026";
+  const onUncaught = (err: unknown): void => {
+    if (loadingNotice()) {
+      showBootError(err);
+    }
+  };
+  window.addEventListener("error", (event) => onUncaught(event.error ?? event.message));
+  window.addEventListener("unhandledrejection", (event) => onUncaught(event.reason));
+}
+
+if (new URLSearchParams(location.search).has("docs")) {
+  showLoadingDocs();
+}
 void boot().catch(showBootError);

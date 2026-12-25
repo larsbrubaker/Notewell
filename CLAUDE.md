@@ -117,10 +117,12 @@ Built in order; each step lands with tests.
    images first (PNG, JPEG, SVG; zoom to fit, pan), then 3D meshes (STL, OBJ, 3MF; an orbit
    view, reusing a 3D view from another rust-apps crate if one fits, and failing gracefully
    in the browser when WebGPU is missing).
-5. A source viewer other rust-apps can embed: the core opens a read-only folder from a
-   manifest, and each app's web demo gets a "View source" button. Deploy publishes the
-   sources beside the app with a generated manifest and the viewer fetches a file only when
-   it is opened, so the app's download does not grow (no hand-kept `include_str!` lists).
+5. A source viewer other rust-apps can embed: each app's web demo gets a "View source" button.
+   The web build already opens a read-only folder of Markdown docs from a manifest on the same
+   site (`?docs=`, `notewell-core/src/served_docs.rs`), fetching every page before it starts.
+   Still to do: sources as well as docs, fetching a file only when it is opened (so a large
+   folder costs nothing up front), and a deploy step that publishes the sources beside the
+   app with a generated manifest (no hand-kept `include_str!` lists).
    Prove it on one or two apps (Critters, HDTreeMap) before rolling it out to the rest.
 6. Later: multiple cursors, folding, minimap, compare two files, Markdown
    outline, command palette, export Markdown to HTML/PDF.

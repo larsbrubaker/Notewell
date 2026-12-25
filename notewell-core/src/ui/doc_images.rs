@@ -6,7 +6,9 @@
 //! - **Where.** The view's url resolver is `image_paths::image_load_url`: a relative path
 //!   against the document's folder, an absolute path or a `file://` url as it stands, and
 //!   nothing at all (the grey placeholder) for web pictures, network and device paths, and
-//!   files that are not pictures. `image_paths.rs` says why each is refused.
+//!   files that are not pictures. `image_paths.rs` says why each is refused. A document the
+//!   platform holds read-only (the web demo's served docs) also shows no picture outside what
+//!   is held with it, so a page cannot reach into the visitor's other files.
 //! - **Through the `Platform`, from a cache.** [`DocImages`] keeps the decoded pixels of every
 //!   picture it has read, keyed by path and the file's [`FileStamp`]. Each view gets it as its
 //!   image provider, which agg-gui asks synchronously while laying the view out, so a view has
@@ -35,9 +37,11 @@
 //!   loader must be `Send + Sync` while the `Platform` is a single-threaded `Rc`, so
 //!   [`ImageReadQueue`] only queues the request, and [`ImageReads`], a pass-through widget
 //!   around the view, completes the queue on the UI thread at its next layout: from the cache,
-//!   else (the web demo) from the picture's [`Platform::published_url`] fetched with agg-gui's
-//!   `fetch_bytes` (the bytes are kept, so later rebuilds decode them without fetching), else as
-//!   failed. Natively and in the tests `published_url` is `None`: nothing is fetched.
+//!   else (the web demo) from the picture's [`Platform::published_url`] fetched through
+//!   [`Platform::fetch_picture`] (the bytes are kept, so later rebuilds decode them without
+//!   fetching), else as failed. Natively `published_url` is `None`, so nothing is fetched; in
+//!   the tests it is `None` too except in served docs, whose pictures `MemoryPlatform` answers
+//!   itself, without a request.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -129,10 +133,21 @@ impl DocImages {
         }
     }
 
-    /// The view's url resolver (`image_paths::image_load_url`).
+    /// The view's url resolver: `image_paths::image_load_url`, confined for a document the
+    /// platform holds read-only (see the module header).
     pub fn resolver(&self) -> impl Fn(&str) -> String + 'static {
         let doc_path = self.inner.doc_path.clone();
-        move |url| image_load_url(doc_path.as_deref(), url)
+        let platform = Rc::clone(&self.inner.platform);
+        move |url| {
+            let held = |path: &Path| platform.read_only_reason(path).is_some();
+            let url = image_load_url(doc_path.as_deref(), url);
+            let outside = doc_path.as_deref().is_some_and(held)
+                && path_of_load_url(&url).is_some_and(|picture| !held(picture));
+            if outside {
+                return String::new();
+            }
+            url
+        }
     }
 
     /// The view's image provider: the cached pixels of a picture that declares no pixel
@@ -247,7 +262,7 @@ impl DocImages {
         };
         let fetched = Arc::clone(&self.inner.fetched);
         let key = path.to_path_buf();
-        agg_gui::fetch_bytes(url, move |result| match result {
+        let arrived = move |result: Result<Vec<u8>, String>| match result {
             Ok(bytes) if bytes.len() as u64 <= MAX_IMAGE_BYTES => {
                 done.deliver_bytes(&bytes);
                 if let Ok(mut fetched) = fetched.lock() {
@@ -255,7 +270,9 @@ impl DocImages {
                 }
             }
             _ => done.fail(),
-        });
+        };
+        let platform = &self.inner.platform;
+        platform.fetch_picture(path, url, MAX_IMAGE_BYTES, Box::new(arrived));
     }
 }
 

@@ -18,6 +18,10 @@
 //! [`Platform::write_file_with`] lets a save hand over the encoded text in chunks
 //! (`encoding/stream.rs`). Both have defaults over `read_file` and `write_file` (a reallocation,
 //! and the whole file in memory) for platforms where a copy costs nothing worth saving.
+//!
+//! A platform may hold files that can only be read, the docs the web demo was sent to
+//! (`served_docs.rs`): [`Platform::read_only_reason`] makes their documents read-only, and
+//! [`Platform::link_target`] lets their links be followed.
 
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
@@ -31,9 +35,14 @@ use crate::snippets::LocalDateTime;
 
 mod desktop;
 mod dropped;
+mod errors;
+mod served;
 mod snippet_source;
 
 pub use dropped::{dropped_file_name, numbered_file_name, DROPPED_FOLDER};
+use errors::{no_desktop, not_found};
+pub use errors::{not_a_regular_file, too_large};
+pub use served::{LinkTarget, PictureDone};
 
 /// The one entry name neither the sidebar nor the search across it shows: a repository's
 /// internals, or a submodule's pointer file.
@@ -179,6 +188,25 @@ pub trait Platform {
     fn published_url(&self, _path: &Path) -> Option<String> {
         None
     }
+    /// Fetch the picture at `path` from `url`, its [`published_url`](Self::published_url), and
+    /// hand `done` its bytes or why there are none; more than `cap` bytes are of no use. The
+    /// default is agg-gui's plain request, which follows redirects and ignores `cap`.
+    fn fetch_picture(&self, _path: &Path, url: String, _cap: u64, done: PictureDone) {
+        agg_gui::fetch_bytes(url, done);
+    }
+    /// Why the file at `path` may only be read, worded to follow "Read-only: "; its document
+    /// then opens read-only. `None`, the default, for an ordinary file.
+    fn read_only_reason(&self, _path: &Path) -> Option<String> {
+        None
+    }
+    /// Where a click on the link `url` in the rendered Markdown document at `path` goes
+    /// (`ui/doc_links.rs`). By default nowhere: only served docs have links to follow.
+    fn link_target(&self, _path: &Path, _url: &str) -> LinkTarget {
+        LinkTarget::Nothing
+    }
+    /// Open the http(s) address `url` of a [`LinkTarget::Web`] in the browser, in a tab of its
+    /// own. The default does nothing.
+    fn open_web_link(&self, _url: &str) {}
     /// A path holding `bytes`, for a file whose contents arrived without a path of their own
     /// (dropped on the browser's page, or picked with its file picker), so it opens like any
     /// other file (`AppState::open_dropped_files`). Natively a drop carries paths, so the
@@ -351,6 +379,8 @@ pub struct MemoryPlatform {
     snippets: RefCell<snippet_source::SnippetSource>,
     /// The paths handed to the desktop the tests turned on (`platform/desktop.rs`).
     desktop: RefCell<desktop::DesktopRecord>,
+    /// The read-only docs it holds and what the tests ask of them (`platform/served.rs`).
+    served: RefCell<served::Served>,
 }
 
 impl MemoryPlatform {
@@ -553,7 +583,29 @@ impl Platform for MemoryPlatform {
         self.snippets.borrow().folder.clone()
     }
 
+    fn published_url(&self, path: &Path) -> Option<String> {
+        self.served_picture_url(path)
+    }
+
+    /// Only from the pictures the tests set: this platform makes no request.
+    fn fetch_picture(&self, _path: &Path, url: String, _cap: u64, done: PictureDone) {
+        done(self.picture_answer(url));
+    }
+
+    fn read_only_reason(&self, path: &Path) -> Option<String> {
+        self.served_reason(path)
+    }
+
+    fn link_target(&self, path: &Path, url: &str) -> LinkTarget {
+        self.served_link(path, url)
+    }
+
+    fn open_web_link(&self, url: &str) {
+        self.record_web_link(url);
+    }
+
     fn write_file(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        self.refuse_served(path)?;
         let key = memory_key(path);
         let parent = key.rsplit_once('/').map_or("/", |(p, _)| p);
         let parent = if parent.is_empty() { "/" } else { parent };
@@ -574,6 +626,7 @@ impl Platform for MemoryPlatform {
     /// The trait's contract over the tree: nothing (file, folder or link) at `path`, and no
     /// file where a folder above it should be; the folders above become explicit ones.
     fn create_new_file(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        self.refuse_served(path)?;
         let key = memory_key(path);
         let exists = self.files.borrow().contains_key(&key)
             || self.links.borrow().contains_key(&key)
@@ -722,40 +775,6 @@ fn memory_key(path: &Path) -> String {
         }
     }
     format!("/{}", parts.join("/"))
-}
-
-/// The error of [`Platform::read_picture`] for a path that is not a regular file.
-pub fn not_a_regular_file(path: &Path) -> io::Error {
-    io::Error::new(
-        io::ErrorKind::InvalidInput,
-        format!(
-            "{} is not a regular file (a link, folder or device)",
-            path.display()
-        ),
-    )
-}
-
-/// The error of [`Platform::read_picture`] for a file larger than `cap`.
-pub fn too_large(path: &Path, cap: u64) -> io::Error {
-    io::Error::new(
-        io::ErrorKind::InvalidData,
-        format!("{} is larger than {cap} bytes", path.display()),
-    )
-}
-
-/// The error of handing `path` to a desktop where there is none.
-fn no_desktop(path: &Path) -> io::Error {
-    io::Error::new(
-        io::ErrorKind::Unsupported,
-        format!("{} has no desktop to go to here", path.display()),
-    )
-}
-
-fn not_found(path: &Path) -> io::Error {
-    io::Error::new(
-        io::ErrorKind::NotFound,
-        format!("{} does not exist", path.display()),
-    )
 }
 
 #[cfg(test)]

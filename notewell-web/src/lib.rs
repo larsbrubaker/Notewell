@@ -15,12 +15,19 @@
 //! - **dialogs** — the browser has no file system to pick from: Open files shows the
 //!   browser's file picker and opens what it chooses as a drop would ([`picker`], files up
 //!   to 256 MB), Open folder
-//!   goes back to `/notewell`, and Save As picks nothing;
+//!   goes back to `/notewell` (or the served docs), and Save As picks nothing;
 //! - **dropped and picked files** — a page sees their names and bytes, never a path, so
 //!   [`Platform::import_file`] keeps each in the memory tree under `/dropped`, from where it
 //!   opens like any other file (a picture in the image viewer), until its last tab closes
 //!   ([`Platform::release_imported_files`]);
-//! - **session** — `localStorage` under [`SESSION_KEY`];
+//! - **served docs** — `?docs=/project/guide/&open=page.md` in the page's url opens a folder of
+//!   Markdown docs on the same site, read-only ([`served`] fetches it before the app starts,
+//!   `notewell_core::served_docs` has the rules). Its pictures are fetched when a page shows
+//!   them, under the same rules as its pages ([`Platform::fetch_picture`]), and its links open its other pages here and web links in a new browser tab;
+//! - **session** — `localStorage` under [`SESSION_KEY`]. Every project site of an account shares
+//!   that storage, so a page with `docs` in its url neither reads nor writes it, even when the
+//!   docs could not be opened: the link never changes a visitor's own tabs or unsaved text, and
+//!   does not count as their first visit;
 //! - **snippets** — a built-in `markdown.json` and `plaintext.json` (type `curdate` for the
 //!   date) and the page's local time from `Date` ([`demo_snippets`]);
 //! - **title** — `document.title`.
@@ -45,6 +52,7 @@
 
 mod demo_snippets;
 mod picker;
+mod served;
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -55,7 +63,9 @@ use agg_gui_web_shell::{
     start, LocalStorageSettings, RedrawPolicy, SettingsStore, WebShellConfig, WebShellControl,
     WebShellError, WebShellHost,
 };
+use notewell_core::platform::{LinkTarget, PictureDone};
 use notewell_core::samples::{demo_path, demo_platform, published_sample_url, DEMO_ROOT};
+use notewell_core::served_docs::DocsStart;
 use notewell_core::snippets::LocalDateTime;
 use notewell_core::workspace::APP_NAME;
 use notewell_core::{
@@ -78,7 +88,9 @@ const AUTOSAVE_EVERY: Duration = Duration::from_secs(5);
 pub struct WebPlatform {
     /// Shared with the file picker, which keeps the files it reads here (`picker.rs`).
     files: Rc<MemoryPlatform>,
-    storage: LocalStorageSettings,
+    /// The saved session; `None` while showing served docs, which must not touch it (see the
+    /// module header).
+    storage: Option<LocalStorageSettings>,
 }
 
 impl Platform for WebPlatform {
@@ -117,7 +129,8 @@ impl Platform for WebPlatform {
     }
 
     fn pick_folder(&self) -> Option<PathBuf> {
-        Some(PathBuf::from(DEMO_ROOT))
+        let docs = self.files.served_docs_root();
+        Some(docs.unwrap_or_else(|| PathBuf::from(DEMO_ROOT)))
     }
 
     fn pick_save_path(&self, _suggested_name: &str, _start_dir: Option<&Path>) -> Option<PathBuf> {
@@ -125,17 +138,47 @@ impl Platform for WebPlatform {
     }
 
     fn load_session(&self) -> Option<String> {
-        self.storage.load()
+        self.storage.as_ref()?.load()
     }
 
     fn save_session(&self, json: &str) {
-        if let Err(err) = self.storage.save(json) {
+        let Some(storage) = &self.storage else {
+            return;
+        };
+        if let Err(err) = storage.save(json) {
             web_sys_log(&format!("notewell: could not save the session: {err}"));
         }
     }
 
     fn published_url(&self, path: &Path) -> Option<String> {
-        published_sample_url(path)
+        self.files
+            .published_url(path)
+            .or_else(|| published_sample_url(path))
+    }
+
+    /// A picture of the served docs with the strict request of their pages (`served.rs`); a
+    /// sample's as before.
+    fn fetch_picture(&self, path: &Path, url: String, cap: u64, done: PictureDone) {
+        if self.files.read_only_reason(path).is_some() {
+            served::fetch_picture(url, cap, done);
+        } else {
+            agg_gui_web_shell::agg_gui::fetch_bytes(url, done);
+        }
+    }
+
+    fn read_only_reason(&self, path: &Path) -> Option<String> {
+        self.files.read_only_reason(path)
+    }
+
+    fn link_target(&self, path: &Path, url: &str) -> LinkTarget {
+        self.files.link_target(path, url)
+    }
+
+    fn open_web_link(&self, url: &str) {
+        // With `noopener` the browser returns no window, whether or not it opened one.
+        if let Some(window) = agg_gui_web_shell::web_sys::window() {
+            let _ = window.open_with_url_and_target_and_features(url, "_blank", "noopener");
+        }
     }
 
     fn local_date_time(&self) -> LocalDateTime {
@@ -159,23 +202,50 @@ fn web_sys_log(text: &str) {
 
 #[wasm_bindgen(start)]
 pub fn main() -> Result<(), JsValue> {
+    // Before `start` installs the keyboard listeners (see the module header).
+    notewell_core::web_keys::claim_web_keys();
+    let files = Rc::new(demo_platform());
+    let Some(request) = served::requested() else {
+        return run(files, None);
+    };
+    // `start` installs the shell's panic report, but only once the docs are here.
+    std::panic::set_hook(Box::new(|info| {
+        agg_gui_web_shell::web_sys::console::error_1(&JsValue::from_str(&info.to_string()));
+    }));
+    wasm_bindgen_futures::spawn_local(async move {
+        let docs = served::fetch_docs(request, &files).await;
+        // The shell has already shown the error in place of the canvas.
+        let _ = run(files, Some(docs));
+    });
+    Ok(())
+}
+
+/// Start the app over `files`; `docs` is what became of the docs the page's url asked for, if
+/// it did (see the module header).
+fn run(files: Rc<MemoryPlatform>, docs: Option<Result<DocsStart, String>>) -> Result<(), JsValue> {
+    served::remove_loading_notice();
     let config = WebShellConfig::new(CANVAS_ID)
         .with_app_name(APP_NAME)
         .with_device_label("notewell-web")
         .with_redraw_policy(RedrawPolicy::Reactive);
-    // Before `start` installs the keyboard listeners (see the module header).
-    notewell_core::web_keys::claim_web_keys();
     start(config, |init| {
         let fonts = install_theme_and_fonts(init.device_scale()).map_err(WebShellError::app)?;
         let platform = Rc::new(WebPlatform {
-            files: Rc::new(demo_platform()),
-            storage: LocalStorageSettings::new(SESSION_KEY),
+            files,
+            storage: docs
+                .is_none()
+                .then(|| LocalStorageSettings::new(SESSION_KEY)),
         });
         let first_visit = platform.load_session().is_none();
         let workspace = Workspace::load_session(&*platform);
         let state = AppState::new(workspace, platform, fonts);
-        if first_visit {
-            state.open_paths(&[PathBuf::from(DEMO_ROOT), demo_path("README.md")]);
+        let samples = [PathBuf::from(DEMO_ROOT), demo_path("README.md")];
+        match docs {
+            Some(docs) => state.open_served_docs(docs, &samples),
+            None if first_visit => {
+                state.open_paths(&samples);
+            }
+            None => {}
         }
         let saved = state.session_json();
         Ok((

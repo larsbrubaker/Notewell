@@ -12,8 +12,8 @@
 //! - when the file changed on disk since the edits, the file opens as it is now and the edits
 //!   come back beside it as an untitled `name (conflict)` tab, so nothing is overwritten
 //!   without the user choosing a file in Save As;
-//! - when the file now opens read-only (its bytes no longer decode), the edits likewise come
-//!   back as an untitled `name (recovered)` tab;
+//! - when the file now opens read-only (its bytes no longer decode, or the platform only lets it
+//!   be read), the edits likewise come back as an untitled `name (recovered)` tab;
 //! - a file that no longer exists but had unsaved text comes back as a dirty tab that keeps its
 //!   path, so saving recreates it;
 //! - a file that no longer exists with nothing unsaved is skipped;
@@ -247,6 +247,7 @@ fn restore_tab(platform: &dyn Platform, tab: SessionTab, default: LineEnding) ->
                 let disk = Fingerprint::of(&bytes);
                 let mut doc = Document::from_bytes(path.clone(), bytes, default);
                 doc.set_disk_stamp(stamp);
+                doc.honour_platform_read_only(platform);
                 let name = doc.name().to_owned();
                 match tab.unsaved_text.clone() {
                     None => restored.documents.push(doc),
@@ -290,6 +291,7 @@ fn restore_tab(platform: &dyn Platform, tab: SessionTab, default: LineEnding) ->
                     );
                     doc.set_base_fingerprint(tab.base);
                     doc.set_disk_state(DiskState::DeletedKept);
+                    doc.honour_platform_read_only(platform);
                     restored.documents.push(doc);
                 }
             }

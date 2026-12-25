@@ -13,7 +13,8 @@
 //!    while find is open, the [`find_bar`], then, while the file changed or vanished on disk,
 //!    the [`disk_banner`], then the editor area ([`editor`], with [`gutter`] and [`rendered`],
 //!    or [`image_viewer`] for a picture,
-//!    [`doc_images`] serving the Markdown views' pictures by [`image_paths`]' rules, inside
+//!    [`doc_images`] serving the Markdown views' pictures by [`image_paths`]' rules and
+//!    [`doc_links`] following the links of served docs, inside
 //!    [`zoom`]'s Ctrl+wheel catcher). The sidebar's header is as tall as the tab strip, so their bottom
 //!    edges make one line;
 //! 3. [`status_bar`] — caret position, language, encoding, line ending, the last message,
@@ -74,6 +75,7 @@ pub mod disk_banner;
 pub mod disk_sheet;
 pub mod disk_state;
 pub mod doc_images;
+pub mod doc_links;
 pub mod doc_tabs;
 pub mod doc_tabs_menu;
 pub mod editor;

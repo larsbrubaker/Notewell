@@ -2,14 +2,30 @@
 //! the document stands with its file ([`DiskState`], the stamps of the file last loaded, saved
 //! or asked about), and the answers to a change (reload, keep mine, keep open, dismiss). The
 //! disk watcher (`disk_watch.rs`) and the disk banner and sheet (`ui/disk_state.rs`) drive it.
+//! It also takes over the platform's word that a file may only be read, which every open,
+//! reload and restore asks again.
 //! Split out of `document.rs` (800-line cap); the fields it reads live there.
 
 use super::{DiskState, Document};
 use crate::encoding::{self, LineEnding};
 use crate::fingerprint::Fingerprint;
-use crate::platform::FileStamp;
+use crate::platform::{FileStamp, Platform};
 
 impl Document {
+    /// Make the document read-only when the platform says its file may only be read
+    /// ([`Platform::read_only_reason`]). A document already read-only (a picture, bytes that
+    /// did not decode) keeps its own reason.
+    pub(crate) fn honour_platform_read_only(&mut self, platform: &dyn Platform) {
+        if self.read_only {
+            return;
+        }
+        let reason = self.path.as_deref();
+        if let Some(reason) = reason.and_then(|path| platform.read_only_reason(path)) {
+            self.read_only = true;
+            self.read_only_reason = Some(reason);
+        }
+    }
+
     /// Where the document stands with its file on disk.
     pub fn disk_state(&self) -> DiskState {
         self.disk

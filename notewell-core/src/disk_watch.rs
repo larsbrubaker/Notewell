@@ -132,6 +132,7 @@ impl Workspace {
                 doc.note_change(stamp);
             } else {
                 doc.reload_from_bytes(bytes, stamp, default_ending);
+                doc.honour_platform_read_only(platform);
                 report.reloaded.push(doc.name().to_owned());
                 report.any = true;
             }
@@ -155,6 +156,7 @@ impl Workspace {
         let stamp = platform.file_stamp(&path);
         let bytes = platform.read_file_with_capacity(&path, &agg_gui::text_buffer_capacity)?;
         doc.reload_from_bytes(bytes, stamp, default_ending);
+        doc.honour_platform_read_only(platform);
         self.version = self.version.wrapping_add(1);
         Ok(())
     }
