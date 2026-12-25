@@ -5,7 +5,8 @@
 //!
 //! Every request is for a path on this site (the core checked it), with mode `same-origin` and
 //! `redirect: error`, so the browser fails one that leads anywhere else. A response is read as a
-//! stream and given up at its limit.
+//! stream and given up at its limit. Cache mode `no-cache` has the browser ask the server whether
+//! its stored copy is still current, so a copy stored before a deploy is not shown after it.
 //!
 //! [`DEADLINE_MS`] is the time for the manifest and all pages together, and for each picture.
 //! The pages are fetched and read side by side, so one that hangs costs the wait but not the
@@ -111,6 +112,9 @@ async fn read(
     let init = web_sys::RequestInit::new();
     init.set_mode(web_sys::RequestMode::SameOrigin);
     init.set_redirect(web_sys::RequestRedirect::Error);
+    // GitHub Pages lets a stored copy be used unasked for ten minutes, so after a deploy an old
+    // manifest would hide new pages. An unchanged file still costs only a 304.
+    init.set_cache(web_sys::RequestCache::NoCache);
     init.set_signal(Some(&deadline.controller.signal()));
     let request = deadline.window.fetch_with_str_and_init(url, &init);
     let response: web_sys::Response = JsFuture::from(request)

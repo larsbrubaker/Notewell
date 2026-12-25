@@ -37,6 +37,7 @@ web-sys = { version = "0.3", features = [
     "ReadableStream",
     "ReadableStreamDefaultReader",
     "ReadableStreamReadResult",
+    "RequestCache",
     "RequestInit",
     "RequestMode",
     "RequestRedirect",
