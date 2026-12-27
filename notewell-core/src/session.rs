@@ -85,6 +85,9 @@ struct SessionFile {
     /// The recent files, most recent first.
     #[serde(default)]
     recent: Vec<PathBuf>,
+    // Missing in older sessions. An explicitly cleared list stays empty.
+    #[serde(default)]
+    recent_folders: Option<Vec<PathBuf>>,
     /// The editor zoom in percent (missing: 100).
     #[serde(default = "zoom_default")]
     zoom: u32,
@@ -161,6 +164,7 @@ impl Workspace {
             dark_theme: None,
             untitled_counter: self.untitled_counter,
             recent: self.recent.clone(),
+            recent_folders: Some(self.recent_folders.clone()),
             zoom: self.zoom,
         };
         // Serialising plain structs of strings, numbers and enums cannot fail.
@@ -189,6 +193,12 @@ impl Workspace {
         };
         if file.version != SESSION_VERSION {
             return ws;
+        }
+        let folders = file
+            .recent_folders
+            .unwrap_or_else(|| file.sidebar_root.iter().cloned().collect());
+        for path in folders.iter().rev() {
+            ws.note_folder(path);
         }
         ws.sidebar_root = file.sidebar_root;
         ws.sidebar_visible = file.sidebar_visible;

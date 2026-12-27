@@ -2,9 +2,9 @@
 //! (`document/image.rs`) so they survive tab switches and the editor area's rebuilds. No
 //! widgets: `ui/image_viewer.rs` draws a [`Picture`] where a [`ViewerState`] says.
 //!
-//! - [`RasterImage`]: a PNG, JPEG, GIF, WebP, BMP or ICO file (`image_format.rs`). Its bytes are
-//!   kept as read until the tab is first shown, then decoded once with agg-gui's
-//!   `decode_image_bytes` and dropped, so one decoded copy is all that stays. Decoding waits
+//! - [`RasterImage`]: a PNG, JPEG, GIF, WebP, BMP, ICO or TGA file (`image_format.rs`). Its bytes are
+//!   kept as read until the tab is first shown, then decoded once and dropped.
+//!   Only the decoded copy remains. Decoding waits
 //!   for the tab to be shown because it costs: a 6000×4000 PNG took 141–145 ms in a release
 //!   build (`tests/image_timing.rs`), a 1920×1200 JPEG 15 ms, about 6 ms per megapixel. A
 //!   session restoring several photos therefore decodes only the one in front, and a photo
@@ -115,7 +115,7 @@ impl RasterImage {
     pub fn picture(&self) -> Result<Picture, String> {
         let mut pixels = self.pixels.borrow_mut();
         if let Pixels::Undecoded(bytes) = &*pixels {
-            *pixels = match agg_gui::decode_image_bytes(bytes) {
+            *pixels = match decode_raster(Some(self.format), bytes) {
                 Some(decoded) => Pixels::Decoded(Picture {
                     size: PictureSize::new(f64::from(decoded.width), f64::from(decoded.height)),
                     rgba: Arc::new(decoded.rgba),
@@ -142,6 +142,32 @@ impl RasterImage {
             _ => None,
         }
     }
+}
+
+/// Share the viewer's pixel limit and TGA support with Markdown's local pictures.
+pub(crate) fn decode_raster(
+    format: Option<ImageFormat>,
+    bytes: &[u8],
+) -> Option<agg_gui::DecodedImage> {
+    use image::ImageDecoder;
+    if format != Some(ImageFormat::Tga) {
+        return agg_gui::decode_image_bytes(bytes);
+    }
+    let decoder = image::codecs::tga::TgaDecoder::new(std::io::Cursor::new(bytes)).ok()?;
+    let (width, height) = decoder.dimensions();
+    if !agg_gui::fits_decode_budget(width, height) {
+        return None;
+    }
+    let rgba = image::DynamicImage::from_decoder(decoder)
+        .ok()?
+        .into_rgba8()
+        .into_raw();
+    Some(agg_gui::DecodedImage {
+        width,
+        height,
+        rgba,
+        density: 1,
+    })
 }
 
 /// A parsed SVG text: its tree, or why it did not parse.

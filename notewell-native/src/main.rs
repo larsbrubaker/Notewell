@@ -30,6 +30,7 @@
 #[cfg(windows)]
 mod console;
 mod desktop;
+mod menus;
 mod platform;
 mod search_files;
 mod snippet_files;
@@ -41,7 +42,7 @@ use std::time::{Duration, Instant};
 use agg_gui::App;
 use agg_gui_shell::{Frame, ShellConfig, ShellControl, ShellError, ShellHost};
 use notewell_core::workspace::APP_NAME;
-use notewell_core::{build_app_with, install_theme_and_fonts, AppState, Workspace};
+use notewell_core::{install_theme_and_fonts, AppState, Workspace};
 
 use platform::NativePlatform;
 
@@ -113,11 +114,14 @@ fn main() -> Result<(), ShellError> {
         if !paths.is_empty() {
             state.open_paths(&paths);
         }
-        let app = build_app_with(state.clone(), overlays);
+        let menus = menus::Menus::new(&state);
+        let bar = menus.install();
+        let app = notewell_core::ui::build_desktop_app(state.clone(), overlays, bar);
         let saved = persist.then(|| state.session_json());
         Ok((
             app,
             Host {
+                menus,
                 state,
                 persist,
                 last_check: Instant::now(),
@@ -129,6 +133,7 @@ fn main() -> Result<(), ShellError> {
 
 /// The app side of the shell loop: per-frame sync and session saving.
 struct Host {
+    menus: menus::Menus,
     state: AppState,
     /// False in screenshot mode: never touch the saved session.
     persist: bool,
@@ -151,7 +156,8 @@ impl Host {
 }
 
 impl ShellHost for Host {
-    fn on_frame(&mut self, _app: &mut App, _frame: &Frame) {
+    fn on_frame(&mut self, app: &mut App, _frame: &Frame) {
+        self.menus.update(app);
         self.state.sync_frame();
     }
 
@@ -160,7 +166,12 @@ impl ShellHost for Host {
         true
     }
 
-    fn on_idle(&mut self, _app: &mut App, control: &mut ShellControl<'_>) {
+    fn on_idle(&mut self, app: &mut App, control: &mut ShellControl<'_>) {
+        if self.menus.process(app) {
+            self.save_session();
+            control.request_exit();
+            return;
+        }
         // Follow the OS theme while on System (throttled inside to every couple of seconds);
         // the loop wakes for the window's own theme-changed event.
         self.state.poll_system_theme();

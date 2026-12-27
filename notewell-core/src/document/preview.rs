@@ -51,7 +51,7 @@ impl ModelPreview {
 impl Preview {
     /// Give the buffer back unchanged when this file belongs in the text editor.
     pub(super) fn open(path: &Path, bytes: Vec<u8>) -> Result<(Self, Fingerprint), Vec<u8>> {
-        if let Some(format) = crate::image_format::sniff(&bytes) {
+        if let Some(format) = crate::image_format::identify(path, &bytes) {
             let base = Fingerprint::of(&bytes);
             return Ok((Self::Image(Box::new(RasterImage::new(format, bytes))), base));
         }

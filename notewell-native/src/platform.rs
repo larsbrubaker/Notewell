@@ -27,6 +27,8 @@
 //! `symlink_metadata` check before the open, and only a FIFO swapped in between the check and
 //! the open, by someone who can write the document's folder, could block it.
 
+mod archive;
+
 use std::cell::RefCell;
 use std::ffi::OsString;
 use std::fs::File;
@@ -46,6 +48,7 @@ use crate::{desktop, snippet_files};
 /// The desktop platform (see the module header).
 #[derive(Default)]
 pub struct NativePlatform {
+    archive: RefCell<Option<archive::Archive>>,
     window: RefCell<Option<Arc<Window>>>,
 }
 
@@ -65,8 +68,50 @@ pub fn session_path() -> Option<PathBuf> {
     dirs::config_dir().map(|dir| dir.join("Notewell").join("session.json"))
 }
 
+fn disk_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos());
+    Some(FileStamp {
+        len: meta.len(),
+        modified,
+    })
+}
+
+impl NativePlatform {
+    // Reuse the directory across sidebar refreshes and document polls.
+    fn with_archive<T>(
+        &self,
+        root: &Path,
+        f: impl FnOnce(&mut archive::Archive) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let stamp = disk_stamp(root).ok_or(io::ErrorKind::NotFound)?;
+        let mut cache = self.archive.borrow_mut();
+        if cache
+            .as_ref()
+            .is_none_or(|zip| zip.root != root || zip.stamp != stamp)
+        {
+            *cache = Some(archive::Archive::open(root, stamp)?);
+        }
+        f(cache.as_mut().expect("archive was just loaded or reused"))
+    }
+}
+
 impl Platform for NativePlatform {
+    fn read_only_reason(&self, path: &Path) -> Option<String> {
+        archive::split(path).map(|_| "File inside a ZIP archive".to_owned())
+    }
+
     fn read_file(&self, path: &Path) -> io::Result<Vec<u8>> {
+        if let Some((root, member)) = archive::split(path) {
+            return self.with_archive(root, |zip| zip.read(member, u64::MAX));
+        }
         std::fs::read(path)
     }
 
@@ -83,6 +128,9 @@ impl Platform for NativePlatform {
         path: &Path,
         capacity: &dyn Fn(usize) -> usize,
     ) -> io::Result<Vec<u8>> {
+        if let Some((root, member)) = archive::split(path) {
+            return self.with_archive(root, |zip| zip.read(member, u64::MAX));
+        }
         let mut file = File::open(path)?;
         let len = usize::try_from(file.metadata()?.len()).unwrap_or(usize::MAX);
         let mut bytes = Vec::with_capacity(capacity(len).max(len));
@@ -100,6 +148,9 @@ impl Platform for NativePlatform {
 
     /// See the module header.
     fn read_picture(&self, path: &Path, cap: u64) -> io::Result<Vec<u8>> {
+        if let Some((root, member)) = archive::split(path) {
+            return self.with_archive(root, |zip| zip.read(member, cap));
+        }
         if !std::fs::symlink_metadata(path)?.file_type().is_file() {
             return Err(not_a_regular_file(path));
         }
@@ -123,19 +174,13 @@ impl Platform for NativePlatform {
     /// path that cannot be looked at. A file system without modified times stamps 0, leaving
     /// the length alone to notice changes.
     fn file_stamp(&self, path: &Path) -> Option<FileStamp> {
-        let meta = std::fs::metadata(path).ok()?;
-        if !meta.is_file() {
-            return None;
+        if let Some((root, member)) = archive::split(path) {
+            return self
+                .with_archive(root, |zip| Ok(zip.stamp(member)))
+                .ok()
+                .flatten();
         }
-        let modified = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map_or(0, |d| d.as_nanos());
-        Some(FileStamp {
-            len: meta.len(),
-            modified,
-        })
+        disk_stamp(path)
     }
 
     /// The real path (links resolved, the file system's spelling) when the file exists, without
@@ -150,14 +195,21 @@ impl Platform for NativePlatform {
     }
 
     fn list_dir(&self, path: &Path) -> io::Result<Vec<DirEntry>> {
+        if let Some((root, member)) = archive::split(path) {
+            return self.with_archive(root, |zip| zip.list(member));
+        }
         let mut entries = Vec::new();
         for entry in std::fs::read_dir(path)? {
             let entry = entry?;
             // Use the directory entry on each poll. Only follow links (or fall back
             // when the file type is unavailable) with a separate metadata lookup.
             let is_dir = match entry.file_type() {
-                Ok(kind) if !kind.is_symlink() => kind.is_dir(),
-                _ => std::fs::metadata(entry.path()).is_ok_and(|m| m.is_dir()),
+                Ok(kind) if !kind.is_symlink() => {
+                    kind.is_dir()
+                        || (kind.is_file() && archive::is_zip(Path::new(&entry.file_name())))
+                }
+                _ => std::fs::metadata(entry.path())
+                    .is_ok_and(|m| m.is_dir() || (m.is_file() && archive::is_zip(&entry.path()))),
             };
             entries.push(DirEntry {
                 name: entry.file_name().to_string_lossy().into_owned(),
@@ -635,5 +687,104 @@ mod tests {
             .is_err());
         assert_eq!(std::fs::read(dir.join("blocker")).expect("read"), b"a file");
         std::fs::remove_dir_all(&dir).expect("clean up");
+    }
+
+    #[test]
+    fn sidebar_clicks_expand_zip_then_preview_member() {
+        use agg_gui::{Event, MouseButton, Size, Widget};
+        use notewell_core::ui::folder_tree::FolderTree;
+        use notewell_core::{install_theme_and_fonts, AppState, Workspace};
+
+        let dir = scratch("zip-clicks");
+        let path = dir.join("test.zip");
+        let mut zip = zip::ZipWriter::new(File::create(&path).unwrap());
+        zip.start_file("folder/file.txt", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(b"inside").unwrap();
+        zip.finish().unwrap();
+        let mut workspace = Workspace::new();
+        workspace.set_sidebar_root(Some(dir.clone()));
+        let state = AppState::new(
+            workspace,
+            std::rc::Rc::new(NativePlatform::new()),
+            install_theme_and_fonts(1.0).unwrap(),
+        );
+        let mut tree = FolderTree::new(state.clone());
+        for row in [&path, &path.join("folder"), &path.join("folder/file.txt")] {
+            tree.layout(Size::new(220.0, 400.0));
+            let pos = tree.row_center(row).unwrap();
+            tree.on_event(&Event::MouseDown {
+                pos,
+                button: MouseButton::Left,
+                modifiers: Default::default(),
+            });
+        }
+        let workspace = state.workspace().borrow();
+        let doc = workspace.active_document().unwrap();
+        assert_eq!(doc.text(), "inside");
+        assert!(doc.is_read_only());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn browse_zip_like_a_folder() {
+        use notewell_core::{Document, Workspace};
+        use zip::write::SimpleFileOptions;
+        let dir = scratch("zip");
+        let path = dir.join("Example.ZIP");
+        let mut zip = zip::ZipWriter::new(File::create(&path).unwrap());
+        let options = SimpleFileOptions::default();
+        zip.add_directory("empty/", options).unwrap();
+        for name in ["notes.txt", "Sub/Deep/a.md", "Sub/b.txt", "../escape.txt"] {
+            zip.start_file(name, options).unwrap();
+            zip.write_all(b"hello").unwrap();
+        }
+        zip.finish().unwrap();
+        let p = NativePlatform::new();
+        assert!(p.list_dir(&dir).unwrap()[0].is_dir);
+        let mut workspace = Workspace::new();
+        assert!(workspace
+            .open_paths(&p, std::slice::from_ref(&path))
+            .is_empty());
+        assert_eq!(workspace.sidebar_root(), Some(path.as_path()));
+        let listing = |path: &Path| {
+            p.list_dir(path)
+                .unwrap()
+                .into_iter()
+                .map(|e| (e.name, e.is_dir))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            listing(&path),
+            vec![
+                ("empty".into(), true),
+                ("Sub".into(), true),
+                ("notes.txt".into(), false)
+            ]
+        );
+        assert!(listing(&path.join("empty")).is_empty());
+        assert_eq!(
+            listing(&path.join("Sub")),
+            vec![("Deep".into(), true), ("b.txt".into(), false)]
+        );
+        let member = path.join("Sub/Deep/a.md");
+        let mut doc = Document::open(&p, &member).unwrap();
+        assert_eq!(doc.text(), "hello");
+        assert!(doc.is_read_only());
+        assert!(doc.save(&p).is_err());
+        let index = workspace.open_pinned(&p, &member).unwrap();
+        workspace.reload_from_disk(&p, index).unwrap();
+        assert!(workspace.document(index).unwrap().is_read_only());
+        let restored = Workspace::restore(&p, &workspace.to_session_json());
+        assert!(restored.active_document().unwrap().is_read_only());
+        let real = dir.join("real.zip");
+        std::fs::create_dir(&real).unwrap();
+        std::fs::write(real.join("test.txt"), "editable").unwrap();
+        assert!(!Document::open(&p, &real.join("test.txt"))
+            .unwrap()
+            .is_read_only());
+        assert!(p.read_picture(&member, 4).is_err());
+        assert_eq!(p.read_file(&member).unwrap(), b"hello");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

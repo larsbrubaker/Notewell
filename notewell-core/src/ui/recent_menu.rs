@@ -35,6 +35,22 @@ const REMOVE_MISSING: &str = "recent.remove-missing";
 const OPEN_PREFIX: &str = "recent.open:";
 
 impl AppState {
+    /// Check the chosen folder on demand. Building the File menu should
+    /// never enumerate every recently visited folder and archive.
+    pub fn open_recent_folder(&self, path: &Path) {
+        match self.platform().list_dir(path) {
+            Ok(_) => self.set_sidebar_root(path.to_owned()),
+            Err(err) => {
+                self.set_message(format!("Could not open folder {}: {err}", path.display()))
+            }
+        }
+    }
+
+    pub fn clear_recent_folders(&self) {
+        self.workspace().borrow_mut().clear_recent_folders();
+        self.set_message("Cleared the recent folders");
+    }
+
     /// The recent files, most recent first.
     pub fn recent_files(&self) -> Vec<PathBuf> {
         self.workspace().borrow().recent_files().to_vec()

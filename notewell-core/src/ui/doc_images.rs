@@ -21,8 +21,8 @@
 //!   (the platform says it is a regular file: not a folder, device or pipe), and then with
 //!   [`Platform::read_picture`], which refuses a link as the last path component (a link in
 //!   the document's folder could lead to a share or a device; links in the folders above
-//!   it are followed, as for the document itself) and anything over [`MAX_IMAGE_BYTES`]. Pictures decode with agg-gui's `decode_image_bytes` (PNG, JPEG, GIF,
-//!   WebP, BMP, ICO, SVG), on the UI thread: for the README's 1280×800 hero PNG (545 KB) the
+//!   it are followed, as for the document itself) and anything over [`MAX_IMAGE_BYTES`]. Pictures decode with the viewer's decoder (PNG, JPEG, GIF,
+//!   WebP, BMP, ICO, TGA, SVG), on the UI thread: for the README's 1280×800 hero PNG (545 KB) the
 //!   read and decode took 4.3–4.7 ms in a release build (Windows, from a `MemoryPlatform`), once
 //!   per file version and view, which does not justify a worker thread.
 //! - **A missing or broken picture** is cached as such, but the disk poll looks at those
@@ -50,8 +50,8 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use agg_gui::{
-    decode_image_bytes, DecodedImage, DrawCtx, Event, EventResult, HAnchor, Rect, RemoteImageDone,
-    RemoteImageLoader, Size, VAnchor, Widget, WidgetBase,
+    DecodedImage, DrawCtx, Event, EventResult, HAnchor, Rect, RemoteImageDone, RemoteImageLoader,
+    Size, VAnchor, Widget, WidgetBase,
 };
 
 use super::image_paths::{image_load_url, path_of_load_url};
@@ -192,7 +192,9 @@ impl DocImages {
         };
         let picture = bytes
             .filter(|b| b.len() as u64 <= MAX_IMAGE_BYTES)
-            .and_then(|b| decode_image_bytes(&b))
+            .and_then(|b| {
+                crate::picture::decode_raster(crate::image_format::identify(path, &b), &b)
+            })
             .map(Rc::new);
         inner.cache.borrow_mut().insert(
             path.to_path_buf(),
@@ -348,6 +350,17 @@ mod tests {
             Some(PathBuf::from("/d/doc.md")),
             Rc::clone(platform) as Rc<dyn Platform>,
         )
+    }
+
+    #[test]
+    fn markdown_resolves_and_decodes_tga() {
+        let tga = [
+            0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 24, 32, 3, 2, 1,
+        ];
+        let platform = Rc::new(MemoryPlatform::new().with_file("/d/sprite.TGA", tga));
+        let images = images(&platform);
+        let url = image_load_url(Some(Path::new("/d/doc.md")), "sprite.TGA");
+        assert_eq!(images.provider()(&url), Some((vec![1, 2, 3, 255], 1, 1)));
     }
 
     #[test]

@@ -90,6 +90,7 @@ pub struct Workspace {
     pub(crate) notices: Vec<String>,
     /// Recently opened files, most recent first (`recent.rs`).
     pub(crate) recent: Vec<PathBuf>,
+    pub(crate) recent_folders: Vec<PathBuf>,
     /// Files of recently closed tabs, most recently closed last (`recent.rs`).
     pub(crate) closed: Vec<PathBuf>,
     /// The editor zoom in percent, [`ZOOM_MIN`]..=[`ZOOM_MAX`].
@@ -122,6 +123,7 @@ impl Workspace {
             default_line_ending: LineEnding::platform_default(),
             notices: Vec::new(),
             recent: Vec::new(),
+            recent_folders: Vec::new(),
             closed: Vec::new(),
             zoom: ZOOM_DEFAULT,
             saved_paths: Vec::new(),
@@ -245,6 +247,9 @@ impl Workspace {
 
     /// Show `root` in the sidebar (and show the sidebar).
     pub fn set_sidebar_root(&mut self, root: Option<PathBuf>) {
+        if let Some(folder) = &root {
+            self.note_folder(folder);
+        }
         self.sidebar_root = root;
         self.sidebar_visible = true;
         self.bump();
@@ -344,15 +349,16 @@ impl Workspace {
         let mut failures = Vec::new();
         for path in paths {
             if platform.list_dir(path).is_ok() {
-                self.sidebar_root = Some(path.clone());
-                self.sidebar_visible = true;
-                self.bump();
+                self.set_sidebar_root(Some(path.clone()));
                 continue;
             }
             match self.open_pinned(platform, path) {
                 Ok(_) => {
                     if self.sidebar_root.is_none() {
-                        self.sidebar_root = path.parent().map(Path::to_path_buf);
+                        if let Some(folder) = path.parent() {
+                            self.note_folder(folder);
+                            self.sidebar_root = Some(folder.to_owned());
+                        }
                     }
                 }
                 Err(error) => failures.push(OpenFailure {

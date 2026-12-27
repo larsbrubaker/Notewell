@@ -262,3 +262,31 @@ fn a_left_click_on_open_still_opens_files() {
     assert!(!h.widget::<OpenMenuButton>("OpenMenuButton").is_open());
     assert_eq!(h.state.workspace().borrow().len(), 1);
 }
+
+#[test]
+fn sidebar_history_is_independent_capped_and_persistent() {
+    let p = MemoryPlatform::new();
+    let mut ws = Workspace::new();
+    p.insert_file("/first/a.txt", "hello");
+    ws.open_paths(&p, &[PathBuf::from("/first/a.txt")]);
+    assert_eq!(ws.recent_folders(), [PathBuf::from("/first")]);
+    for i in 0..=RECENT_LIMIT {
+        let folder = PathBuf::from(format!("/folder{i}"));
+        p.insert_dir(&folder);
+        assert!(ws.open_paths(&p, &[folder]).is_empty());
+    }
+    ws.set_sidebar_root(Some(PathBuf::from("/folder1")));
+    assert_eq!(ws.recent_folders().len(), RECENT_LIMIT);
+    assert_eq!(ws.recent_folders()[0], Path::new("/folder1"));
+    assert_eq!(ws.recent_folders()[1], Path::new("/folder15"));
+    assert!(!ws.recent_folders().contains(&PathBuf::from("/folder0")));
+    let mut restored = Workspace::restore(&p, &ws.to_session_json());
+    assert_eq!(restored.recent_folders(), ws.recent_folders());
+    restored.clear_recent_folders();
+    let cleared = Workspace::restore(&p, &restored.to_session_json());
+    assert!(cleared.recent_folders().is_empty());
+    assert_eq!(cleared.recent_files(), ws.recent_files());
+    assert_eq!(cleared.sidebar_root(), ws.sidebar_root());
+    let old = Workspace::restore(&p, r#"{"version":1,"sidebar_root":"/old"}"#);
+    assert_eq!(old.recent_folders(), [PathBuf::from("/old")]);
+}

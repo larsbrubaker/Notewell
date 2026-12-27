@@ -17,8 +17,7 @@
 //!   doctype ([`looks_like_svg`]). Its extension does not matter, so an SVG saved as `.xml` gets
 //!   the Rendered view too, and a `.svg` that holds something else is plain text.
 //!
-//! TGA, TIFF and the other formats agg-gui leaves to its `image-extra-formats` feature are not
-//! recognised, so they open as before: as text, read-only when their bytes do not decode.
+//! TGA has no leading magic. Check its header along with a .tga name or a TGA 2 footer.
 
 use std::path::Path;
 
@@ -31,6 +30,7 @@ pub enum ImageFormat {
     WebP,
     Bmp,
     Ico,
+    Tga,
 }
 
 impl ImageFormat {
@@ -43,12 +43,35 @@ impl ImageFormat {
             ImageFormat::WebP => "WebP",
             ImageFormat::Bmp => "BMP",
             ImageFormat::Ico => "ICO",
+            ImageFormat::Tga => "TGA",
         }
     }
 }
 
 /// The extensions of the raster formats (lower case), which [`picture_extension`] reads.
-const RASTER_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "jpe", "gif", "webp", "bmp", "ico"];
+const RASTER_EXTENSIONS: &[&str] = &[
+    "png", "jpg", "jpeg", "jpe", "gif", "webp", "bmp", "ico", "tga",
+];
+
+/// Signature-based formats take precedence over a misleading file name.
+pub(crate) fn identify(path: &Path, bytes: &[u8]) -> Option<ImageFormat> {
+    sniff(bytes).or_else(|| {
+        if bytes.len() < 18
+            || !(path
+                .extension()
+                .is_some_and(|s| s.eq_ignore_ascii_case("tga"))
+                || bytes.ends_with(b"TRUEVISION-XFILE.\0"))
+        {
+            return None;
+        }
+        let plausible = matches!(
+            (bytes[1], bytes[2], bytes[16]),
+            (1, 1 | 9, 8 | 16) | (0, 2 | 10, 15 | 16 | 24 | 32) | (0, 3 | 11, 8 | 16)
+        );
+        (plausible && bytes[12..14] != [0, 0] && bytes[14..16] != [0, 0])
+            .then_some(ImageFormat::Tga)
+    })
+}
 
 /// The DIB header sizes a BMP file can have (BITMAPCOREHEADER through BITMAPV5HEADER).
 const BMP_DIB_SIZES: &[u32] = &[12, 16, 40, 52, 56, 64, 108, 124];

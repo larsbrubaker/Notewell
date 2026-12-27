@@ -30,12 +30,13 @@ agg-gui-shell = { workspace = true }
 rfd = "0.15"
 # The per-user config folder that holds the saved session and the snippets folder.
 dirs = "6"
+zip = { version = "=9.1.3", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 # The local time zone's offset from UTC for the snippet date variables (`snippet_files.rs`).
 # Only `clock`: no formatting, serde or wasm bindings.
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # Panic reports to the MatterHackers CrashReporter, with the user's consent; the release
 # workflow compiles the ingest key in (CRASH_REPORTER_KEY), so other builds never send.
-crash-report = { version = "0.2", features = ["agg-gui"] }
+crash-report = { git = "https://github.com/larsbrubaker/crash-report-rust.git", rev = "4ffb2ca1a002a04f7d83c05b180be2d2365ded45", features = ["agg-gui"] }
 
 [target.'cfg(windows)'.dependencies]
 # Joins the console of the terminal that started the (windowed) app, so its output shows there

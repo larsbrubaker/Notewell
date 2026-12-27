@@ -1,4 +1,4 @@
-//! The recently opened files and the recently closed tabs, as part of the [`Workspace`].
+//! The recently opened files, sidebar folders and recently closed tabs, as part of the [`Workspace`].
 //!
 //! - **Recent files**: up to [`RECENT_LIMIT`] paths, most recent first, updated when a file
 //!   is opened as an ordinary tab (the Open dialog, the command line, a drop, a double click in
@@ -22,6 +22,25 @@ pub const RECENT_LIMIT: usize = 15;
 pub const CLOSED_LIMIT: usize = 30;
 
 impl Workspace {
+    /// Sidebar roots, including archives, most recent first. Expanding a row
+    /// leaves the current location unchanged.
+    pub fn recent_folders(&self) -> &[PathBuf] {
+        &self.recent_folders
+    }
+
+    pub(crate) fn note_folder(&mut self, path: &Path) {
+        if path.as_os_str().is_empty() {
+            return;
+        }
+        self.recent_folders.retain(|p| !same_file_path(p, path));
+        self.recent_folders.insert(0, path.to_owned());
+        self.recent_folders.truncate(RECENT_LIMIT);
+    }
+
+    pub fn clear_recent_folders(&mut self) {
+        self.recent_folders.clear();
+    }
+
     /// The recently opened files, most recent first.
     pub fn recent_files(&self) -> &[PathBuf] {
         &self.recent

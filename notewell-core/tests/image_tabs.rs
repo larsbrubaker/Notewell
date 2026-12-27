@@ -452,3 +452,37 @@ fn dropped_files_are_kept_under_their_name() {
     let blank = p.import_file("..", b"x".to_vec()).expect("kept");
     assert_eq!(blank, PathBuf::from("/dropped/dropped file"));
 }
+
+#[test]
+fn tga_previews_show_bottom_up_bgr_and_run_length_encoded_alpha() {
+    let p = MemoryPlatform::new();
+    let path = Path::new("sprite.TGA");
+    let mut bytes = vec![0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 24, 0];
+    bytes.extend_from_slice(&[3, 2, 1, 6, 5, 4]);
+    p.insert_file(path, bytes.as_slice());
+    let doc = notewell_core::Document::open(&p, path).unwrap();
+    let image = doc.image().expect("TGA viewer");
+    assert!(!image.is_decoded());
+    assert_eq!(image.format().display_name(), "TGA");
+    assert_eq!(*image.picture().unwrap().rgba, [4, 5, 6, 255, 1, 2, 3, 255]);
+    bytes.truncate(18);
+    bytes[2] = 10;
+    bytes[16] = 32;
+    bytes[17] = 40;
+    bytes.extend_from_slice(&[0x81, 3, 2, 1, 128]);
+    p.insert_file(path, bytes.as_slice());
+    let doc = notewell_core::Document::open(&p, path).unwrap();
+    assert_eq!(
+        *doc.shown_picture().unwrap().unwrap().rgba,
+        [1, 2, 3, 128, 1, 2, 3, 128]
+    );
+    bytes[12..16].fill(255);
+    p.insert_file(path, bytes.as_slice());
+    assert!(notewell_core::Document::open(&p, path)
+        .unwrap()
+        .shown_picture()
+        .unwrap()
+        .is_err());
+    p.insert_file(path, "plain text despite the extension");
+    assert!(!notewell_core::Document::open(&p, path).unwrap().is_image());
+}

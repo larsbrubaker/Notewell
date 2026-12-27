@@ -14,7 +14,7 @@ members = ["notewell-core", "notewell-native", "notewell-web"]
 default-members = ["notewell-core", "notewell-native"]
 
 [workspace.package]
-version = "0.1.5"
+version = "0.1.6"
 edition = "2021"
 # wgpu (under the shells) needs 1.87; agg-rust (a path dependency of agg-gui) needs 1.88.
 rust-version = "1.88"
@@ -27,9 +27,9 @@ keywords = ["notepad", "editor", "markdown", "agg-gui", "wasm"]
 categories = ["gui", "text-editors", "wasm"]
 
 [workspace.dependencies]
-agg-gui = "0.9"
-agg-gui-shell = "0.11"
-agg-gui-web-shell = "0.10"
+agg-gui = "0.10"
+agg-gui-shell = "0.12"
+agg-gui-web-shell = "0.11"
 # `Instant` that works on wasm32 (std's panics there); a re-export of std natively.
 web-time = "1"
 serde = { version = "1", features = ["derive"] }

@@ -122,7 +122,16 @@ pub fn build_app(state: AppState) -> App {
 /// shell's crash-report prompt (the crash reporter is native-only, so the core does not
 /// depend on it).
 pub fn build_app_with(state: AppState, overlays: Vec<Box<dyn Widget>>) -> App {
-    let mut root = build_root(&state);
+    build_desktop_app(state, overlays, None)
+}
+
+/// As in [`build_app_with`], with an optional in-window bar below the modal overlays.
+pub fn build_desktop_app(
+    state: AppState,
+    overlays: Vec<Box<dyn Widget>>,
+    menu: Option<Box<dyn Widget>>,
+) -> App {
+    let mut root = root_with_menu(&state, menu);
     if !overlays.is_empty() {
         let mut stack = Stack::new().add(root);
         for overlay in overlays {
@@ -137,6 +146,10 @@ pub fn build_app_with(state: AppState, overlays: Vec<Box<dyn Widget>>) -> App {
 
 /// The root widget (see the module header).
 pub fn build_root(state: &AppState) -> Box<dyn Widget> {
+    root_with_menu(state, None)
+}
+
+fn root_with_menu(state: &AppState, menu: Option<Box<dyn Widget>>) -> Box<dyn Widget> {
     // Keep overflowing documents discoverable without hovering, in both shells.
     agg_gui::set_scroll_visibility(agg_gui::ScrollBarVisibility::AlwaysVisible);
     agg_gui::set_scroll_style(agg_gui::ScrollBarStyle::solid());
@@ -145,7 +158,12 @@ pub fn build_root(state: &AppState) -> Box<dyn Widget> {
         .with_panel_bg()
         .with_h_anchor(HAnchor::STRETCH)
         .with_v_anchor(VAnchor::STRETCH)
-        .add(Box::new(FrameSync::new(state.clone())))
+        .add(Box::new(FrameSync::new(state.clone())));
+    let column = match menu {
+        Some(bar) => column.add(bar),
+        None => column,
+    };
+    let column = column
         .add(toolbar::build_toolbar(state))
         .add_flex(build_body(state), 1.0)
         .add(Box::new(

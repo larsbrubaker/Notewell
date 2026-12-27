@@ -19,7 +19,7 @@ import { defineConfig } from "vite";
 const SAMPLES_DIR = "samples";
 
 /** Picture extensions published (`PICTURE_EXTENSIONS` in samples.rs). */
-const PICTURE_EXTENSIONS = ["png", "jpg", "jpeg", "gif", "svg", "webp", "bmp", "ico"];
+const PICTURE_EXTENSIONS = ["png", "jpg", "jpeg", "gif", "svg", "webp", "bmp", "ico", "tga"];
 
 const webDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(webDir, "..");

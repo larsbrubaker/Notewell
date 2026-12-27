@@ -307,9 +307,13 @@ impl FolderTree {
     }
 
     fn push_rows(&mut self, dir: &Path, depth: usize, old: &mut HashMap<PathBuf, Vec<DirEntry>>) {
-        let entries = old
-            .remove(dir)
-            .unwrap_or_else(|| read_listing(&**self.state.platform(), dir).unwrap_or_default());
+        let entries = old.remove(dir).unwrap_or_else(|| {
+            read_listing(&**self.state.platform(), dir).unwrap_or_else(|err| {
+                self.state
+                    .set_message(format!("Could not list {}: {err}", dir.display()));
+                Vec::new()
+            })
+        });
         for entry in &entries {
             let path = dir.join(&entry.name);
             let expanded = entry.is_dir && self.expanded.contains(&path);

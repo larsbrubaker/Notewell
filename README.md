@@ -19,10 +19,10 @@ Notewell's own source code.
 - **Code** — syntax colouring chosen by file extension (block comments, multi-line strings and
   Markdown code fences coloured on every line they span), line numbers, word wrap.
 - **Markdown, natively** — a rendered view you can type in, the source, or both side by side.
-- **Pictures** — PNG, JPEG, GIF, WebP, BMP and ICO files open in an image viewer, told apart
-  by their content rather than their name: fitted to the tab, zoomed with the mouse wheel around
-  the pointer (or `+` / `-`, `1` for 100% and `0` to fit), dragged to pan, sharp pixels when
-  zoomed in and a checkerboard behind transparency. Pictures are only shown, never written. An
+- **Pictures** — PNG, JPEG, GIF, WebP, BMP, ICO and TGA files open in an image viewer
+  fitted to the tab. Zoom with the mouse wheel around
+  the pointer (or `+` / `-`, `1` for 100% and `0` to fit). Drag to pan. A checkerboard shows
+  through transparent pixels. Pictures are only shown, never written. An
   SVG opens rendered, with a Source view of its text you can edit.
 - **3D models** — open an STL, OBJ, OFF or PLY mesh in a read-only tab. Try
   `assets/samples/crystal.obj` in the demo. Drag to orbit, middle-drag to pan and scroll
@@ -38,6 +38,12 @@ Notewell's own source code.
 - **Folder sidebar** — the folder you are working in, as a tree (Ctrl+B to hide).
   Right-click a file or folder to copy its path or name, show it in your file manager or open
   it in its default app.
+- **Recent locations** — use File → Recent Files or File → Recent Folders to reopen
+  the last 15 files or sidebar roots, including ZIPs. Each list clears independently.
+  The menu bar is at the top of the screen on macOS and inside the window on Windows.
+- **Browse ZIP files** on desktop by expanding them in the sidebar or opening a ZIP
+  as the sidebar root. Click a file inside to preview it read-only without extracting it.
+  Stored and Deflate-compressed files up to 128 MiB are supported.
 - **Search in files** — type in the field above the tree to find text in every file of the
   folder, with match case, whole word and regular expressions. Click a match to open its file
   there. Unsaved edits are searched too; files `.gitignore` lists are skipped unless you turn
@@ -59,7 +65,7 @@ Notewell's own source code.
 - **Zoom** — Ctrl+= / Ctrl+- / Ctrl+0 or Ctrl+mouse wheel scale the document text from 50% to
   300% (the app around it stays put); the status bar shows the zoom, and a click on it resets.
 - **Picks up where you left off** — open tabs, including unsaved text, come back next time,
-  with the recent files and the zoom.
+  with the recent files, recent folders and zoom.
 
 ## Open a folder of docs from a link
 

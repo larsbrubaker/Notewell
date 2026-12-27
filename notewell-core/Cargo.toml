@@ -16,6 +16,8 @@ categories.workspace = true
 description = "Target-agnostic core of Notewell: documents, encodings, highlighting, tabs, session and UI."
 
 [dependencies]
+# TGA has no leading signature and needs an explicit decoder.
+image = { version = "0.25.10", default-features = false, features = ["tga"] }
 agg-gui = { workspace = true }
 agg-view3d = { path = "../../agg-gui/agg-view3d" }
 web-time = { workspace = true }

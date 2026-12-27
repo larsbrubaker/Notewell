@@ -28,7 +28,9 @@ pub const PUBLISHED_SAMPLES: &str = "samples/";
 
 /// The extensions of the files published as pictures (compared case-insensitively). Keep it
 /// in step with `PICTURE_EXTENSIONS` in `web/vite.config.ts`.
-pub const PICTURE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "svg", "webp", "bmp", "ico"];
+pub const PICTURE_EXTENSIONS: &[&str] = &[
+    "png", "jpg", "jpeg", "gif", "svg", "webp", "bmp", "ico", "tga",
+];
 
 /// The sample pictures compiled in as bytes (see the module header): path below [`DEMO_ROOT`]
 /// and contents.
